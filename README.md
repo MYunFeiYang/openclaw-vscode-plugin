@@ -4,7 +4,7 @@ VSCode 插件：连接远程 OpenClaw 服务，提供 Cursor 风格的 AI 对话
 
 ## 功能
 
-- **聊天面板**：会话管理、多轮对话、代码块高亮与一键应用
+- **右侧主界面 + 左侧活动栏图标**：主 UI 在 **辅助侧栏 / Secondary Side Bar**（`viewsContainers.secondarySidebar`），内含 **「会话」|「聊天」** 两个标签页。因辅助侧栏**不会**出现在左侧活动栏，另在 **活动栏** 增加同名图标容器（`openclawNodeActivity`），树中一项 **「在右侧打开 OpenClaw」** 可聚焦右侧视图。需 **VS Code ≥ 1.93**（或支持该能力的 Cursor 版本）。
 - **实时补全**：基于 WebSocket 的 Inline 代码补全，可配置节流
 - **远程连接**：配置 OpenClaw 的 host/port、API Key、模型参数
 
@@ -50,7 +50,7 @@ npm run pack              # 等价于 vsce 执行一次 vscode:prepublish（comp
 - 若尚未配置远程仓库，`package.json` 里也没有 `repository`，`pack` 已带 `--allow-missing-repository --no-rewrite-relative-links`，避免 README 里相对链接触发 vsce 报错。
 - **F5 调试正常、安装 VSIX 后侧边栏报 “no data provider”**：多半是打包结果里缺运行时依赖 `ws`，扩展在加载阶段就失败了。源码已改为**仅在 Connect 时**再加载 `ws`，保证 `activate` 能跑完、侧边栏能注册；同时 **`.vscodeignore` 不要在扩展根目录写 `node_modules/**`**，否则 vsce 打好的包会丢 `node_modules/ws`。可用 `unzip -l *.vsix | grep node_modules/ws` 自检。
 
-**若出现 `command '...' already exists`**：通常是两个扩展注册了同一命令 ID。本仓库已使用 **`openclawNode.*`** 命令与 **`openclawNode.sidebar`** 视图，避免与仍使用 `openclaw.*` 的旧版/其他 OpenClaw 扩展冲突。若仍报错，在扩展视图里**禁用**重复安装的同类扩展后重载窗口。
+**若出现 `command '...' already exists`**：通常是两个扩展注册了同一命令 ID。本仓库已使用 **`openclawNode.*`** 命令与视图 **`openclawNode.main`**（右侧 Webview）、**`openclawNode.activityLauncher`**（左侧活动栏树），避免与仍使用 `openclaw.*` 的旧版/其他 OpenClaw 扩展冲突。若仍报错，在扩展视图里**禁用**重复安装的同类扩展后重载窗口。
 
 ## 配置
 
@@ -109,7 +109,7 @@ npm run pack              # 等价于 vsce 执行一次 vscode:prepublish（comp
 
 ### HTTP（仅探测，非聊天主路径）
 
-- **`testConnection()`**（如聊天面板内测试）：`POST /v1/chat/completions`，OpenAI 兼容小请求 + `Authorization: Bearer <token>`。若 **404**，说明未启用 HTTP Chat Completions；**不影响**仅用 WebSocket 的 Connect/聊天。
+- **`testConnection()`**（如在 OpenClaw 视图「聊天」标签内测试）：`POST /v1/chat/completions`，OpenAI 兼容小请求 + `Authorization: Bearer <token>`。若 **404**，说明未启用 HTTP Chat Completions；**不影响**仅用 WebSocket 的 Connect/聊天。
 - **当前扩展不对用户聊天走 HTTP**；`getConnectionStatus()` 在 HTTP 探测成功时也可能为 true，但发送消息仍要求 WS 已连接。
 
 ---

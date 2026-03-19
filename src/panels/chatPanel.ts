@@ -1,56 +1,50 @@
 import * as vscode from 'vscode';
-import { OpenClawService, ChatRequest, ChatResponse } from '../services/openclawService';
+import { OpenClawService, ChatRequest } from '../services/openclawService';
 
-export class ChatPanel {
-    public static currentPanel: ChatPanel | undefined;
-    private readonly panel: vscode.WebviewPanel;
-    private readonly extensionUri: vscode.Uri;
-    private disposables: vscode.Disposable[] = [];
+/** Right secondary-sidebar webview: sessions + chat as UI tabs inside one view. */
+export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
+    public static readonly viewId = 'openclawNode.main';
 
-    public static render(context: vscode.ExtensionContext, openClawService: OpenClawService) {
-        const column = vscode.window.activeTextEditor
-            ? vscode.window.activeTextEditor.viewColumn
-            : undefined;
+    private _view?: vscode.WebviewView;
+    private readonly disposables: vscode.Disposable[] = [];
+    /** If UI requests a tab before the webview has resolved, apply on first resolve. */
+    private pendingTab?: 'sessions' | 'chat';
 
-        // If we already have a panel, show it
-        if (ChatPanel.currentPanel) {
-            ChatPanel.currentPanel.panel.reveal(column);
-            return;
+    constructor(
+        private readonly extensionUri: vscode.Uri,
+        private readonly openClawService: OpenClawService
+    ) {}
+
+    resolveWebviewView(
+        webviewView: vscode.WebviewView,
+        _context: vscode.WebviewViewResolveContext,
+        _token: vscode.CancellationToken
+    ): void {
+        this._view = webviewView;
+
+        webviewView.webview.options = {
+            enableScripts: true,
+            localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, 'webview-ui', 'dist')]
+        };
+        webviewView.webview.html = this.getHtmlForWebview(webviewView.webview);
+
+        if (this.pendingTab) {
+            this.post({ type: 'selectTab', tab: this.pendingTab });
+            this.pendingTab = undefined;
         }
 
-        // Otherwise, create a new panel
-        const panel = vscode.window.createWebviewPanel(
-            'openclawChat',
-            'OpenClaw Chat',
-            column || vscode.ViewColumn.One,
-            {
-                enableScripts: true,
-                retainContextWhenHidden: true,
-                localResourceRoots: [
-                    vscode.Uri.joinPath(context.extensionUri, 'webview-ui', 'dist')
-                ]
-            }
+        webviewView.onDidDispose(
+            () => {
+                this._view = undefined;
+                while (this.disposables.length) {
+                    this.disposables.pop()?.dispose();
+                }
+            },
+            null,
+            this.disposables
         );
 
-        ChatPanel.currentPanel = new ChatPanel(panel, context.extensionUri, openClawService);
-    }
-
-    private constructor(
-        panel: vscode.WebviewPanel,
-        extensionUri: vscode.Uri,
-        private openClawService: OpenClawService
-    ) {
-        this.panel = panel;
-        this.extensionUri = extensionUri;
-
-        // Set the webview's initial HTML content
-        this.update();
-
-        // Listen for when the panel is disposed
-        this.panel.onDidDispose(() => this.dispose(), null, this.disposables);
-
-        // Handle messages from the webview
-        this.panel.webview.onDidReceiveMessage(
+        webviewView.webview.onDidReceiveMessage(
             async (message) => {
                 switch (message.type) {
                     case 'sendMessage':
@@ -78,10 +72,43 @@ export class ChatPanel {
         );
     }
 
+    /** Focus OpenClaw container (secondary / right sidebar) and this view. */
+    async reveal(preserveFocus = false): Promise<void> {
+        try {
+            await vscode.commands.executeCommand('workbench.action.focusAuxiliaryBar');
+        } catch {
+            /* command missing in some hosts */
+        }
+        await vscode.commands.executeCommand('workbench.view.extension.openclawNode');
+        try {
+            await vscode.commands.executeCommand(`openclawNode.${OpenClawMainViewProvider.viewId}.focus`);
+        } catch {
+            try {
+                await vscode.commands.executeCommand(`${OpenClawMainViewProvider.viewId}.focus`);
+            } catch {
+                // Host may use a different id; switching container is still useful
+            }
+        }
+        this._view?.show(preserveFocus);
+    }
+
+    /** Switch the embedded UI to the 「聊天」 tab (command palette / status bar). */
+    focusChatTab(): void {
+        if (this._view) {
+            this.post({ type: 'selectTab', tab: 'chat' });
+        } else {
+            this.pendingTab = 'chat';
+        }
+    }
+
+    private post(m: unknown): void {
+        void this._view?.webview.postMessage(m);
+    }
+
     private async handleSendMessage(text: string) {
         try {
             if (!this.openClawService.getConnectionStatus()) {
-                this.panel.webview.postMessage({
+                this.post({
                     type: 'error',
                     message: 'Not connected to OpenClaw. Please connect first.'
                 });
@@ -98,7 +125,7 @@ export class ChatPanel {
                     filePath: editor?.document.fileName || '',
                     workspaceRoot: workspaceFolder?.uri.fsPath,
                     workspaceFiles: workspaceFolder ? await this.getWorkspaceFiles(workspaceFolder.uri.fsPath) : [],
-                    sessionHistory: [] // This should be managed by the webview
+                    sessionHistory: []
                 },
                 modelParams: {
                     temperature: 0.2,
@@ -108,13 +135,13 @@ export class ChatPanel {
             };
 
             const response = await this.openClawService.sendChatRequest(request);
-            
-            this.panel.webview.postMessage({
+
+            this.post({
                 type: 'response',
                 data: response
             });
         } catch (error) {
-            this.panel.webview.postMessage({
+            this.post({
                 type: 'error',
                 message: error instanceof Error ? error.message : 'Unknown error'
             });
@@ -125,7 +152,7 @@ export class ChatPanel {
         const workspaceFolder = vscode.workspace.workspaceFolders?.[0];
         if (workspaceFolder) {
             const files = await this.getWorkspaceFiles(workspaceFolder.uri.fsPath);
-            this.panel.webview.postMessage({
+            this.post({
                 type: 'workspaceFiles',
                 files
             });
@@ -135,7 +162,7 @@ export class ChatPanel {
     private async handleGetSelectedCode() {
         const editor = vscode.window.activeTextEditor;
         if (editor) {
-            this.panel.webview.postMessage({
+            this.post({
                 type: 'selectedCode',
                 code: editor.document.getText(editor.selection),
                 filePath: editor.document.fileName
@@ -146,34 +173,32 @@ export class ChatPanel {
     private async handleApplyCode(code: string, filePath?: string) {
         try {
             if (filePath) {
-                // Apply to specific file
                 const document = await vscode.workspace.openTextDocument(filePath);
                 const editor = await vscode.window.showTextDocument(document);
-                
+
                 const fullRange = new vscode.Range(
                     document.positionAt(0),
                     document.positionAt(document.getText().length)
                 );
-                
-                await editor.edit(editBuilder => {
+
+                await editor.edit((editBuilder) => {
                     editBuilder.replace(fullRange, code);
                 });
             } else {
-                // Apply to current file
                 const editor = vscode.window.activeTextEditor;
                 if (editor) {
-                    await editor.edit(editBuilder => {
+                    await editor.edit((editBuilder) => {
                         editBuilder.replace(editor.selection, code);
                     });
                 }
             }
-            
-            this.panel.webview.postMessage({
+
+            this.post({
                 type: 'codeApplied',
                 success: true
             });
         } catch (error) {
-            this.panel.webview.postMessage({
+            this.post({
                 type: 'error',
                 message: `Failed to apply code: ${error instanceof Error ? error.message : 'Unknown error'}`
             });
@@ -183,13 +208,13 @@ export class ChatPanel {
     private async handleTestConnection() {
         try {
             const isConnected = await this.openClawService.testConnection();
-            this.panel.webview.postMessage({
+            this.post({
                 type: 'connectionTest',
                 success: isConnected,
                 message: isConnected ? 'Connection successful!' : 'Connection failed'
             });
         } catch (error) {
-            this.panel.webview.postMessage({
+            this.post({
                 type: 'connectionTest',
                 success: false,
                 message: error instanceof Error ? error.message : 'Connection test failed'
@@ -199,7 +224,7 @@ export class ChatPanel {
 
     private async handleGetConfig() {
         const cfg = this.openClawService.getConfig();
-        this.panel.webview.postMessage({
+        this.post({
             type: 'config',
             host: cfg.host,
             port: cfg.port,
@@ -208,20 +233,16 @@ export class ChatPanel {
     }
 
     private async getWorkspaceFiles(workspacePath: string): Promise<string[]> {
-        const files: string[] = [];
-        const pattern = new vscode.RelativePattern(workspacePath, '**/*.{js,ts,jsx,tsx,vue,py,java,c,cpp,h,hpp,md,json,yml,yaml}');
+        const pattern = new vscode.RelativePattern(
+            workspacePath,
+            '**/*.{js,ts,jsx,tsx,vue,py,java,c,cpp,h,hpp,md,json,yml,yaml}'
+        );
         const fileUris = await vscode.workspace.findFiles(pattern, '**/node_modules/**');
-        
-        return fileUris.map(uri => uri.fsPath);
+
+        return fileUris.map((uri) => uri.fsPath);
     }
 
-    private async update() {
-        const webview = this.panel.webview;
-        this.panel.webview.html = await this.getHtmlForWebview(webview);
-    }
-
-    private async getHtmlForWebview(webview: vscode.Webview): Promise<string> {
-        // Get the local path to main script run in the webview, then convert it to a uri we can use in the webview.
+    private getHtmlForWebview(webview: vscode.Webview): string {
         const scriptUri = webview.asWebviewUri(
             vscode.Uri.joinPath(this.extensionUri, 'webview-ui', 'dist', 'assets', 'main.js')
         );
@@ -230,7 +251,6 @@ export class ChatPanel {
             vscode.Uri.joinPath(this.extensionUri, 'webview-ui', 'dist', 'assets', 'main.css')
         );
 
-        // Use a nonce to only allow a specific script to be run.
         const nonce = this.getNonce();
 
         return `<!DOCTYPE html>
@@ -255,18 +275,5 @@ export class ChatPanel {
             text += possible.charAt(Math.floor(Math.random() * possible.length));
         }
         return text;
-    }
-
-    public dispose() {
-        ChatPanel.currentPanel = undefined;
-
-        this.panel.dispose();
-
-        while (this.disposables.length) {
-            const disposable = this.disposables.pop();
-            if (disposable) {
-                disposable.dispose();
-            }
-        }
     }
 }

@@ -3,11 +3,19 @@ import { ref } from 'vue'
 import { Message, Session, ChatResponse } from '../types'
 import { sendMessage, onMessage } from '../utils/vscode'
 
+export type MainTab = 'sessions' | 'chat'
+
 export const useChatStore = defineStore('chat', () => {
   const sessions = ref<Session[]>([])
   const currentSession = ref<Session | null>(null)
   const isLoading = ref(false)
   const workspaceFiles = ref<string[]>([])
+  /** 与扩展命令「Focus Chat」同步：顶栏「会话 | 聊天」 */
+  const activeMainTab = ref<MainTab>('chat')
+
+  function setActiveMainTab(tab: MainTab) {
+    activeMainTab.value = tab
+  }
 
   // 初始化
   function init() {
@@ -22,6 +30,11 @@ export const useChatStore = defineStore('chat', () => {
           break
         case 'workspaceFiles':
           workspaceFiles.value = message.files || []
+          break
+        case 'selectTab':
+          if (message.tab === 'sessions' || message.tab === 'chat') {
+            setActiveMainTab(message.tab)
+          }
           break
       }
     })
@@ -127,6 +140,8 @@ export const useChatStore = defineStore('chat', () => {
     currentSession,
     isLoading,
     workspaceFiles,
+    activeMainTab,
+    setActiveMainTab,
     init,
     createNewSession,
     sendMessageToOpenClaw,

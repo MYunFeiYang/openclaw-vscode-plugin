@@ -5,7 +5,7 @@
   "version": "0.1.0",
   "publisher": "openclaw",
   "engines": {
-    "vscode": "^1.74.0"
+    "vscode": "^1.93.0"
   },
   "categories": [
     "Other",
@@ -26,7 +26,8 @@
     "onCommand:openclawNode.statusBarClick",
     "onCommand:openclawNode.toggleAutocomplete",
     "onCommand:openclawNode.newChatSession",
-    "onView:openclawNode.sidebar"
+    "onView:openclawNode.main",
+    "onView:openclawNode.activityLauncher"
   ],
   "main": "./out/extension.js",
   "contributes": {
@@ -41,7 +42,7 @@
       },
       {
         "command": "openclawNode.showChat",
-        "title": "Open OpenClaw Chat"
+        "title": "OpenClaw: Focus Chat (Right Sidebar)"
       },
       {
         "command": "openclawNode.toggleAutocomplete",
@@ -59,6 +60,13 @@
     "viewsContainers": {
       "activitybar": [
         {
+          "id": "openclawNodeActivity",
+          "title": "OpenClaw",
+          "icon": "resources/openclaw.svg"
+        }
+      ],
+      "secondarySidebar": [
+        {
           "id": "openclawNode",
           "title": "OpenClaw",
           "icon": "resources/openclaw.svg"
@@ -66,11 +74,18 @@
       ]
     },
     "views": {
-      "openclawNode": [
+      "openclawNodeActivity": [
         {
-          "id": "openclawNode.sidebar",
+          "id": "openclawNode.activityLauncher",
           "name": "OpenClaw",
           "type": "tree"
+        }
+      ],
+      "openclawNode": [
+        {
+          "id": "openclawNode.main",
+          "name": "OpenClaw",
+          "type": "webview"
         }
       ]
     },
@@ -78,22 +93,22 @@
       "view/title": [
         {
           "command": "openclawNode.connect",
-          "when": "view == openclawNode.sidebar",
+          "when": "view == openclawNode.main",
           "group": "navigation"
         },
         {
           "command": "openclawNode.disconnect",
-          "when": "view == openclawNode.sidebar",
+          "when": "view == openclawNode.main",
           "group": "navigation"
         },
         {
           "command": "openclawNode.showChat",
-          "when": "view == openclawNode.sidebar",
+          "when": "view == openclawNode.main",
           "group": "navigation"
         },
         {
           "command": "openclawNode.newChatSession",
-          "when": "view == openclawNode.sidebar",
+          "when": "view == openclawNode.main",
           "group": "navigation"
         }
       ]
@@ -161,7 +176,7 @@
   },
   "devDependencies": {
     "@vscode/vsce": "^3.2.0",
-    "@types/vscode": "^1.74.0",
+    "@types/vscode": "^1.93.0",
     "@types/node": "16.x",
     "@types/ws": "^8.5.10",
     "@typescript-eslint/eslint-plugin": "^5.45.0",

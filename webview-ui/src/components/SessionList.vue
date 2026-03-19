@@ -2,7 +2,15 @@
   <div class="session-list">
     <div class="session-list-header">
       <span>会话</span>
-      <el-button size="small" type="primary" text @click="chatStore.createNewSession()">
+      <el-button
+        size="small"
+        type="primary"
+        text
+        @click="
+          chatStore.createNewSession();
+          chatStore.setActiveMainTab('chat');
+        "
+      >
         <el-icon><Plus /></el-icon>
         新建
       </el-button>
@@ -12,7 +20,10 @@
         v-for="s in chatStore.sessions"
         :key="s.id"
         :class="['session-item', { active: currentSession?.id === s.id }]"
-        @click="chatStore.switchSession(s.id)"
+        @click="
+          chatStore.switchSession(s.id);
+          chatStore.setActiveMainTab('chat');
+        "
       >
         <span class="session-title">{{ s.title || '新会话' }}</span>
         <el-button size="small" text type="danger" @click.stop="chatStore.deleteSession(s.id)">

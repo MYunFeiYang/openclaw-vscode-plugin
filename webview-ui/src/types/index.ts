@@ -50,4 +50,6 @@ export interface VSCodeMessage {
   files?: string[]
   success?: boolean
   message?: string
+  /** Extension → webview: switch main UI tab */
+  tab?: 'sessions' | 'chat'
 }
