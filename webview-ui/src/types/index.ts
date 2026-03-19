@@ -1,9 +1,21 @@
+export interface StreamActivityItem {
+  kind: string
+  line: string
+  /** Markdown：与历史正文同级（###、列表、代码块） */
+  body?: string
+  at: number
+}
+
 export interface Message {
   id: string
   role: 'user' | 'assistant'
   content: string
   timestamp: Date
   codeBlocks?: CodeBlock[]
+  /** 等待 Gateway 终态时占位 */
+  streaming?: boolean
+  /** 工具调用等过程（时间轴） */
+  streamActivity?: StreamActivityItem[]
 }
 
 export interface CodeBlock {
@@ -63,4 +75,8 @@ export interface VSCodeMessage {
   gatewaySessionKey?: string
   messages?: Array<{ role: 'user' | 'assistant'; content: string; timestamp: string }>
   key?: string
+  kind?: string
+  /** 流式「过程」条目的 Markdown 正文 */
+  body?: string
+  codeBlocks?: CodeBlock[]
 }

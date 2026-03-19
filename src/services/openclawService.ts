@@ -15,6 +15,13 @@ export type { GatewayHistoryMessage, GatewaySessionSummary };
 /** Same as `WebSocket.OPEN` from `ws` — use constant so we do not `require('ws')` at extension load time. */
 const WS_OPEN = 1;
 
+/**
+ * OpenClaw `GATEWAY_CLIENT_CAPS.TOOL_EVENTS`（`src/gateway/protocol/client-info.ts`）。
+ * 未声明时，`chat.send` 不会在 `onAgentRunStart` 里 `registerToolEventRecipient`，
+ * 工具帧只走 `broadcastToConnIds`，侧栏收不到具体工具步骤（仅有 lifecycle / session.tool 镜像）。
+ */
+const GATEWAY_CONNECT_CAPS_TOOL_EVENTS = 'tool-events';
+
 export interface ChatRequest {
     prompt: string;
     /** When set, chat.send uses this Gateway session key (OpenClaw 为会话源时必传). */
@@ -62,12 +69,31 @@ const PLUGIN_SESSION_KEY_STATE = 'openclaw.pluginSessionKey';
 /** 侧栏上次选中的 Gateway 会话（同步后默认选中） */
 const LAST_UI_GATEWAY_SESSION_KEY = 'openclaw.lastUiGatewaySessionKey';
 
+export type ChatStreamActivity = {
+    kind: 'tool' | 'lifecycle' | 'chat' | 'session.tool';
+    line: string;
+    /** Markdown 片段（与历史气泡同级：标题、列表、``` 代码块），由 Gateway `data` 归纳 */
+    body?: string;
+};
+
+/** WebSocket 聊天流式回调（对齐 Gateway `server-chat.ts`：`chat.state=delta` 与工具事件） */
+export type ChatStreamCallbacks = {
+    onDelta?: (text: string) => void;
+    onActivity?: (ev: ChatStreamActivity) => void;
+};
+
 type PendingChatEntry = {
     resolve: (text: string) => void;
     reject: (err: Error) => void;
     chunks: string[];
     /** Reset idle timeout when Gateway sends streaming / in-progress frames */
     bumpChatTimeout?: () => void;
+    onDelta?: (text: string) => void;
+    onActivity?: (ev: ChatStreamActivity) => void;
+    /** 用于 agent assistant 回退：只推更长的累计正文，避免短 chunk 覆盖 */
+    lastStreamTextLen?: number;
+    /** chat.send 首次 ack 时发一条过程，避免长时间空白 */
+    seenChatAck?: boolean;
 };
 
 export class OpenClawService {
@@ -83,6 +109,11 @@ export class OpenClawService {
     private pendingRpc = new Map<string, { resolve: (payload: unknown) => void; reject: (err: Error) => void; timeoutId: ReturnType<typeof setTimeout> }>();
     /** Dedicated Gateway session for this plugin (not `main`) */
     private pluginSessionKey: string | null = null;
+    /**
+     * Gateway `sessions.subscribe`：把本连接加入 session 事件订阅者，才能收到镜像的 `session.tool`
+     *（见 openclaw `server-chat.ts`：`broadcastToConnIds("session.tool", …, sessionEventSubscribers.getAll())`）。
+     */
+    private sessionEventsSubscribed = false;
 
     constructor(private configManager: ConfigManager) {
         this.updateUrls();
@@ -130,6 +161,147 @@ export class OpenClawService {
         if (typeof state !== 'string') return false;
         const s = state.toLowerCase();
         return s === 'final' || s === 'complete' || s === 'completed' || s === 'done' || s === 'success';
+    }
+
+    private clampActivityString(s: string, max: number): string {
+        const t = s.replace(/\r\n/g, '\n').trim();
+        if (t.length <= max) return t;
+        return `${t.slice(0, Math.max(0, max - 1))}…`;
+    }
+
+    private stringifyForToolBody(val: unknown, max: number): string {
+        if (val == null) return '';
+        if (typeof val === 'string') return this.clampActivityString(val, max);
+        if (typeof val === 'number' || typeof val === 'boolean' || typeof val === 'bigint') {
+            return String(val);
+        }
+        try {
+            return this.clampActivityString(JSON.stringify(val, null, 2), max);
+        } catch {
+            return this.clampActivityString(String(val), max);
+        }
+    }
+
+    /**
+     * 与侧栏历史气泡同级：Markdown（### 标题、- 列表、多行 ``` 代码块），便于展示参数/结果。
+     */
+    private formatToolStreamBodyMarkdown(name: string, phase: string, data: Record<string, unknown>): string {
+        const skip = new Set(['name', 'toolName', 'phase']);
+        const lines: string[] = [];
+        lines.push(`### ${name} · \`${phase || '—'}\``);
+        lines.push('');
+
+        const seen = new Set<string>();
+        const emitField = (key: string, val: unknown) => {
+            if (val == null || skip.has(key)) return;
+            const str = this.stringifyForToolBody(val, 24_000);
+            if (!str.trim()) return;
+            seen.add(key);
+            lines.push(`- **${key}**`);
+            lines.push('');
+            if (str.includes('\n') || str.length > 160) {
+                lines.push('```text');
+                lines.push(this.clampActivityString(str, 12_000));
+                lines.push('```');
+            } else {
+                lines.push(`  \`${str.replace(/`/g, "'")}\``);
+            }
+            lines.push('');
+        };
+
+        const priority = [
+            'command',
+            'cmd',
+            'shell',
+            'cwd',
+            'path',
+            'filePath',
+            'file',
+            'uri',
+            'url',
+            'pattern',
+            'query',
+            'glob',
+            'target',
+            'toolCallId',
+            'callId',
+            'id',
+            'sessionKey',
+            'args',
+            'input',
+            'arguments',
+            'params',
+            'parameters',
+            'payload',
+            'description',
+            'message',
+            'title',
+            'result',
+            'partialResult',
+            'output',
+            'stdout',
+            'stderr',
+            'error'
+        ];
+        for (const k of priority) {
+            if (data[k] !== undefined) emitField(k, data[k]);
+        }
+        for (const [k, v] of Object.entries(data)) {
+            if (skip.has(k) || seen.has(k)) continue;
+            if (['seq', 'ts', 'delta'].includes(k)) continue;
+            emitField(k, v);
+        }
+
+        return lines.join('\n').trim();
+    }
+
+    private formatLifecycleBodyMarkdown(phase: string, data: Record<string, unknown>): string {
+        const lines: string[] = [`### 运行 · \`${phase}\``, ''];
+        const keys = ['stopReason', 'error', 'model', 'provider', 'agentId', 'subagent'];
+        for (const k of keys) {
+            const v = data[k];
+            if (typeof v !== 'string' || !v.trim()) continue;
+            const str = this.clampActivityString(v, 8_000);
+            lines.push(`- **${k}**`);
+            lines.push('');
+            if (str.includes('\n') || str.length > 160) {
+                lines.push('```text');
+                lines.push(str);
+                lines.push('```');
+            } else {
+                lines.push(`  \`${str.replace(/`/g, "'")}\``);
+            }
+            lines.push('');
+        }
+        return lines.join('\n').trim();
+    }
+
+    private buildToolStreamActivity(
+        data: Record<string, unknown>,
+        kind: 'tool' | 'session.tool'
+    ): ChatStreamActivity | null {
+        const phase = typeof data.phase === 'string' ? data.phase : '';
+        const name =
+            typeof data.name === 'string'
+                ? data.name
+                : typeof data.toolName === 'string'
+                  ? data.toolName
+                  : typeof data.id === 'string'
+                    ? data.id
+                    : 'tool';
+        const line = phase ? `${name} · ${phase}` : name !== 'tool' ? name : 'tool';
+        const body = this.formatToolStreamBodyMarkdown(name, phase, data);
+        const dataKeys = Object.keys(data).filter(
+            k => !['name', 'toolName', 'phase', 'seq', 'ts', 'delta'].includes(k)
+        );
+        if (line === 'tool' && !phase && dataKeys.length === 0) {
+            return null;
+        }
+        return {
+            kind,
+            line,
+            ...(body.length > 0 ? { body } : {})
+        };
     }
 
     /** Register server runId / job id as alias so event frames can match pending chat. */
@@ -193,6 +365,7 @@ export class OpenClawService {
                 clearTimeout(connectTimeout);
                 try {
                     await this.ensurePluginSessionKey();
+                    await this.subscribeGatewaySessionEvents();
                     if (resolved) return;
                     resolved = true;
                     this.isConnected = true;
@@ -242,7 +415,7 @@ export class OpenClawService {
                                 client: { id: 'cli', version: '0.1.0', platform: 'macos', mode: 'cli' },
                                 role: 'operator',
                                 scopes: ['operator.read', 'operator.write', 'operator.admin'],
-                                caps: [],
+                                caps: [GATEWAY_CONNECT_CAPS_TOOL_EVENTS],
                                 commands: [],
                                 permissions: {},
                                 auth: { token },
@@ -298,6 +471,13 @@ export class OpenClawService {
                                 if (inProgress) {
                                     this.aliasPendingChatKeys(pending, pl.runId, pl.jobId, pl.id);
                                     pending.bumpChatTimeout?.();
+                                    if (!pending.seenChatAck && pending.onActivity) {
+                                        pending.seenChatAck = true;
+                                        pending.onActivity({
+                                            kind: 'chat',
+                                            line: `Gateway · ${st || '进行中'}`
+                                        });
+                                    }
                                     return;
                                 }
                                 const nested = pl.message ?? pl.text ?? pl.content ?? pl.response ?? null;
@@ -310,6 +490,13 @@ export class OpenClawService {
                                 if (pl.runId != null || pl.jobId != null || Object.keys(pl).length === 0) {
                                     this.aliasPendingChatKeys(pending, pl.runId, pl.jobId, pl.id);
                                     pending.bumpChatTimeout?.();
+                                    if (!pending.seenChatAck && pending.onActivity) {
+                                        pending.seenChatAck = true;
+                                        pending.onActivity({
+                                            kind: 'chat',
+                                            line: 'Gateway 已确认，等待事件流…'
+                                        });
+                                    }
                                     return;
                                 }
                                 this.resolvePendingChatEntry(pending, '');
@@ -327,9 +514,75 @@ export class OpenClawService {
                         if (pending?.bumpChatTimeout && !isTerm && !isErr) {
                             pending.bumpChatTimeout();
                         }
+                        if (pending?.onDelta && msg.event === 'chat' && st === 'delta' && !isErr && p) {
+                            const m = p.message ?? p;
+                            const text = this.extractChatMessageText(m);
+                            if (text.length > 0) {
+                                pending.lastStreamTextLen = Math.max(
+                                    pending.lastStreamTextLen ?? 0,
+                                    text.length
+                                );
+                                pending.onDelta(text);
+                            }
+                        }
+                    }
+                    if (this.pendingChat.size > 0 && msg.type === 'event' && msg.event === 'agent') {
+                        const p = msg.payload as Record<string, unknown> | undefined;
+                        const pending = this.findPendingForChatPayload(p);
+                        const stream = typeof p?.stream === 'string' ? p.stream : '';
+                        const data = p?.data as Record<string, unknown> | undefined;
+
+                        if (stream === 'tool' && pending?.onActivity && data && typeof data === 'object') {
+                            const ev = this.buildToolStreamActivity(data, 'tool');
+                            if (ev) pending.onActivity(ev);
+                        }
+
+                        /** 部分部署里 chat.delta 被 dropIfSlow 丢帧，agent.assistant 仍带累计/片段 text */
+                        if (stream === 'assistant' && pending?.onDelta && data && typeof data === 'object') {
+                            const rawText =
+                                typeof data.text === 'string'
+                                    ? data.text
+                                    : this.extractChatMessageText({ content: data.content });
+                            if (rawText.length > 0) {
+                                const prev = pending.lastStreamTextLen ?? 0;
+                                if (rawText.length >= prev) {
+                                    pending.lastStreamTextLen = rawText.length;
+                                    pending.onDelta(rawText);
+                                }
+                            }
+                        }
+
+                        if (stream === 'lifecycle' && pending?.onActivity && data && typeof data === 'object') {
+                            const phase = typeof data.phase === 'string' ? data.phase : '';
+                            if (phase) {
+                                const body = this.formatLifecycleBodyMarkdown(phase, data);
+                                pending.onActivity({
+                                    kind: 'lifecycle',
+                                    line: `运行 · ${phase}`,
+                                    ...(body.length > 36 ? { body } : {})
+                                });
+                            }
+                        }
+                    }
+                    /** 与 Web UI 一致：按 session 订阅时工具镜像在 session.tool */
+                    if (this.pendingChat.size > 0 && msg.type === 'event' && msg.event === 'session.tool') {
+                        const p = msg.payload as Record<string, unknown> | undefined;
+                        const pending = this.findPendingForChatPayload(p);
+                        const data = p?.data as Record<string, unknown> | undefined;
+                        if (pending?.onActivity && data && typeof data === 'object') {
+                            const ev = this.buildToolStreamActivity(data, 'session.tool');
+                            if (ev) pending.onActivity(ev);
+                        }
                     }
                     if (this.pendingChat.size > 0 && msg.type === 'event' && (msg.event === 'chat' || msg.event === 'agent' || msg.event === 'session.message')) {
-                        console.log('[OpenClaw] event:', msg.event, 'state:', (msg.payload as Record<string, unknown> | undefined)?.state, 'runId:', (msg.payload as Record<string, unknown> | undefined)?.runId);
+                        console.debug(
+                            '[OpenClaw] event:',
+                            msg.event,
+                            'state:',
+                            (msg.payload as Record<string, unknown> | undefined)?.state,
+                            'runId:',
+                            (msg.payload as Record<string, unknown> | undefined)?.runId
+                        );
                     }
                     // Gateway: event "chat" / "agent" terminal state carries the assistant message
                     const chatPayload = msg.type === 'event' && (msg.event === 'chat' || msg.event === 'agent') ? (msg.payload as Record<string, unknown> | undefined) : undefined;
@@ -444,6 +697,7 @@ export class OpenClawService {
     }
 
     async disconnect(): Promise<void> {
+        this.sendGatewaySessionUnsubscribeFireAndForget();
         for (const [, entry] of this.pendingRpc) {
             clearTimeout(entry.timeoutId);
             entry.reject(new Error('Disconnected'));
@@ -464,7 +718,7 @@ export class OpenClawService {
         }
     }
 
-    async sendChatRequest(request: ChatRequest): Promise<ChatResponse> {
+    async sendChatRequest(request: ChatRequest, stream?: ChatStreamCallbacks): Promise<ChatResponse> {
         const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [];
         const ctx = request.context;
         if (ctx.filePath || ctx.selectedCode || ctx.workspaceRoot || (ctx.workspaceFiles?.length ?? 0) > 0) {
@@ -491,7 +745,7 @@ export class OpenClawService {
                 request.gatewaySessionKey && request.gatewaySessionKey.length > 0
                     ? request.gatewaySessionKey
                     : await this.ensurePluginSessionKey();
-            const content = await this.sendChatRequestOverWs(messages, sessionKey);
+            const content = await this.sendChatRequestOverWs(messages, sessionKey, stream);
             const codeBlocks = this.parseCodeBlocksFromContent(content);
             return { text: content, codeBlocks };
         } catch (error) {
@@ -667,6 +921,51 @@ export class OpenClawService {
         return fallback;
     }
 
+    /** 订阅会话级事件（含 `session.tool` 工具过程镜像）。须在 hello-ok 之后调用。 */
+    private async subscribeGatewaySessionEvents(): Promise<void> {
+        if (this.sessionEventsSubscribed) return;
+        try {
+            const res = (await this.sendGatewayRpc('sessions.subscribe', {})) as { subscribed?: boolean } | null;
+            const sub = res && typeof res === 'object' ? res.subscribed : undefined;
+            if (sub === false) {
+                console.warn('OpenClaw: sessions.subscribe 返回 subscribed:false（Gateway 未绑定 connId）');
+                return;
+            }
+            this.sessionEventsSubscribed = true;
+            console.debug('OpenClaw: sessions.subscribe ok（可收 session.tool 镜像）');
+        } catch (e) {
+            const msg = (e instanceof Error ? e.message : String(e)).toLowerCase();
+            // 旧版/精简 Gateway 常见：无 session.tool 镜像；侧栏工具过程由 connect `tool-events` + agent 流承担。
+            if (msg.includes('unknown method')) {
+                console.debug(
+                    'OpenClaw: sessions.subscribe 不可用（可忽略）；工具步骤依赖 connect caps「tool-events」。'
+                );
+            } else {
+                console.warn('OpenClaw: sessions.subscribe 失败（过程条可能为空）:', e);
+            }
+        }
+    }
+
+    /** 断开前 best-effort 取消订阅，避免服务端长期挂着 connId。不占用 pendingRpc。 */
+    private sendGatewaySessionUnsubscribeFireAndForget(): void {
+        if (!this.sessionEventsSubscribed) return;
+        const sock = this.ws;
+        this.sessionEventsSubscribed = false;
+        if (!sock || sock.readyState !== WS_OPEN) return;
+        try {
+            sock.send(
+                JSON.stringify({
+                    type: 'req',
+                    id: `unsub-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
+                    method: 'sessions.unsubscribe',
+                    params: {}
+                })
+            );
+        } catch {
+            /* ignore */
+        }
+    }
+
     private sendGatewayRpc(method: string, params: Record<string, unknown>): Promise<unknown> {
         const sock = this.ws;
         if (!sock || sock.readyState !== WS_OPEN) {
@@ -686,7 +985,8 @@ export class OpenClawService {
 
     private async sendChatRequestOverWs(
         messages: Array<{ role: string; content: string }>,
-        sessionKey: string
+        sessionKey: string,
+        stream?: ChatStreamCallbacks
     ): Promise<string> {
         return new Promise((resolve, reject) => {
             const reqId = `chat-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
@@ -706,7 +1006,9 @@ export class OpenClawService {
                     clearChatTimeout();
                     reject(err);
                 },
-                chunks: []
+                chunks: [],
+                onDelta: stream?.onDelta,
+                onActivity: stream?.onActivity
             };
             const armChatTimeout = () => {
                 clearChatTimeout();

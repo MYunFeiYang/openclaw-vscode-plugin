@@ -15,7 +15,7 @@
 ## WebSocket 握手（简要）
 
 1. 连接 `ws://{host}:{port}` 后等待 **`event: "connect.challenge"`**（`nonce`, `ts`）。
-2. 发送 **`method: "connect"`** 的 `req`：`device`、`auth.token`、`scopes`（本扩展含 **`operator.read`**, **`operator.write`**, **`operator.admin`**）。
+2. 发送 **`method: "connect"`** 的 `req`：`device`、`auth.token`、`scopes`（本扩展含 **`operator.read`**, **`operator.write`**, **`operator.admin`**）、**`caps: ["tool-events"]`**（否则 `chat.send` 不会 `registerToolEventRecipient`，工具步骤不到本连接）。
 3. **`device`（v2）**：`deviceId` = **SHA256(32 字节 Ed25519 原始公钥) 的 hex**；`publicKey` = **原始公钥的 base64**；签名为对管道串 **`v2|deviceId|cli|cli|operator|<scopes>|signedAtMs|token|nonce`** 的 Ed25519 签名（base64）。详见 README「与 OpenClaw Gateway 的连接方式」。
 4. 成功：**`type: "res", ok: true, payload.type === "hello-ok"`**，且 `id` 与 connect 请求一致。
 
@@ -27,7 +27,8 @@
 
 | 步骤 | 方法 / 事件 | 说明 |
 |------|-------------|------|
-| 握手 | `connect`（`req`） | 含 device auth v2、token、scopes |
+| 握手 | `connect`（`req`） | 含 device auth v2、token、scopes、**`caps` 含 `tool-events`**（侧栏工具过程依赖此项） |
+| 会话事件（工具过程） | `sessions.subscribe` / `sessions.unsubscribe`（`req`） | 连接成功后订阅，**否则收不到 Gateway 镜像的 `session.tool`**；断开时取消订阅 |
 | 会话列表 | `sessions.list`（`req`） | 解析返回中的 `key` / `sessionKey`、`title` / `label`、`updatedAt` 等（实现见 `gatewaySessions.ts`） |
 | 历史 | `chat.history`（`req`） | `sessionKey` + 可选 `limit`；失败时回退 **`sessions.preview`** |
 | 新建会话 | `sessions.create`（`req`） | `params: { label }`；返回的 **`key`** 即 `sessionKey` |
@@ -35,6 +36,29 @@
 | 会话（兼容） | — | 若 `sessions.create` 报 **`unknown method`**，扩展可生成本地 **`openclaw-vscode-<hex>`** 作为 `sessionKey`（仍非 `main`） |
 | 发消息 | `chat.send`（`req`） | `sessionKey`, `message`, `idempotencyKey` |
 | 收回复 | `event: "chat"` | **`payload.state === "final"`** 时从 `payload.message` 取正文；代码中对 `agent`、`session.message` 等有兜底解析 |
+
+### 与官方文档：中间态有没有「写进文档」？
+
+| 来源 | 对「聊天中间态」的说明程度 |
+|------|---------------------------|
+| [Gateway Protocol](https://docs.openclaw.ai/gateway/protocol) | 约定 `type:"event"` 帧与 connect / 方法面；**未**逐项定义 `event:"chat"` 的 `payload.state`（如 `delta` / `final`）字段表。 |
+| [WebChat](https://docs.openclaw.ai/web/webchat) | 写明经 WebSocket 使用 `chat.send`、`chat.history` 等；**未**展开流式事件 JSON。 |
+| **权威实现** | OpenClaw 仓库 [`src/gateway/server-chat.ts`](https://github.com/openclaw/openclaw/blob/main/src/gateway/server-chat.ts)（`emitChatDelta` / `emitChatFinal`）、协议 TypeBox：[`src/gateway/protocol/schema.ts`](https://github.com/openclaw/openclaw/blob/main/src/gateway/protocol/schema.ts)。 |
+
+因此：**不能单靠 docs.openclaw.ai 逐字「验收」中间态**；与官方一致是指与 **当前主仓库 Gateway 行为**一致。本扩展已按 `server-chat.ts` 消费 **`chat.state === "delta"`**（累计正文）、**`final` / `error`**，并做 **`agent`（`assistant` / `lifecycle` / `tool`）** 与 **`session.tool`**、`chat.send` **ack** 的侧栏展示与回退（见 `openclawService.ts`）。
+
+### 仍可能和 Web / 官方行为不一致的地方（不是文档笔误，是机制限制）
+
+1. **`chat` delta 的 `dropIfSlow`**：官方实现可对 delta 广播 **丢帧**；侧栏可能比 Web 少几帧。扩展已用 **`agent` + `stream === "assistant"`** 的 `data.text` / `content` 做 **onDelta 回退**（仅推变长的文本，避免短片段覆盖）。
+2. **工具过程是否到你这条连接**：`chat.send` 路径下，Gateway 仅在 connect **`caps` 含 `tool-events`** 时于 `onAgentRunStart` 调用 **`registerToolEventRecipient`**，否则 **`agent` `stream: "tool"`** 不会投递到本连接（见 `server-methods/chat.ts`）。镜像 **`session.tool`** 另需 **`sessions.subscribe`**（`sessionEventSubscribers`）；本扩展已带 **`tool-events`**，并 best-effort **`sessions.subscribe`** / 断开时 **`sessions.unsubscribe`**。
+3. **`sessions.messages.subscribe`**：用于按会话订阅 **`session.message`** 等（`params: { key }`）。聊天「过程」里的工具行主要来自 **`session.tool`** + 上述 **`sessions.subscribe`**；若仍需与 Web 完全一致的消息流，可再评估是否增加 `sessions.messages.subscribe`。
+4. **`session.message`**：扩展在收到 **非空正文** 时仍会 **直接结束** pending（与历史兜底逻辑一致）。若某版本把 `session.message` 当 **纯增量**、且后面还有 `chat.final`，理论上可能 **提前收尾**；目前主流程以 **`chat` 终态**为准，遇异常再排查抓包。
+
+### 「思考链 / reasoning」是否在文档里要求展示？
+
+官方公开文档 **未** 规定客户端必须展示模型私有「思考」字段；若 Gateway 把推理放在 **独立字段**（不进 `message.content` / `data.text`），侧栏**不会**显示——除非后续协议与 Web 一致暴露同一字段，再在插件里单独接。
+
+---
 
 ## HTTP（非聊天主路径）
 
@@ -49,7 +73,7 @@
 
 ## 相关官方广播事件（参考）
 
-Gateway 还会广播 `GATEWAY_EVENTS` 中的多种事件（如 `agent`, `session.message`, `session.tool`, `sessions.changed` 等）。本扩展聊天路径主要消费 **`chat`**（终态）。
+Gateway 还会广播 `GATEWAY_EVENTS` 中的多种事件（如 `agent`, `session.message`, `session.tool`, `sessions.changed` 等）。本扩展聊天路径消费 **`chat` 终态** 完成一轮回复；并在等待期间将 **`chat.state === "delta"`** 的累计正文推到侧栏流式展示，并合并 **`agent`（assistant / lifecycle / tool）**、**`session.tool`**、**`chat.send` ack** 等到可折叠「过程」时间轴。**与官方 Web 的观感是否完全一致**，还受 **`dropIfSlow`、runId 定向的 `agent` tool 是否投递到本连接** 等影响；工具过程依赖 **`sessions.subscribe` + `session.tool`**（扩展已订阅），详见上节。
 
 ---
 

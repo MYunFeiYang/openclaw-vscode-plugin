@@ -159,13 +159,23 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
                 }
             };
 
-            const response = await this.openClawService.sendChatRequest(request);
+            const response = await this.openClawService.sendChatRequest(request, {
+                onDelta: (t) => this.post({ type: 'chatStreamDelta', text: t }),
+                onActivity: (ev) =>
+                    this.post({
+                        type: 'chatStreamActivity',
+                        kind: ev.kind,
+                        line: ev.line,
+                        ...(ev.body ? { body: ev.body } : {})
+                    })
+            });
 
             void this.openClawService.rememberGatewaySessionSelection(gatewaySessionKey);
 
             this.post({
-                type: 'response',
-                data: response
+                type: 'chatStreamDone',
+                text: response.text,
+                codeBlocks: response.codeBlocks
             });
         } catch (error) {
             this.post({

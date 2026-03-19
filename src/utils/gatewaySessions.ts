@@ -93,13 +93,88 @@ function extractTextContent(part: unknown): string {
     return '';
 }
 
+/** Gateway 历史里的 tool / tool_result → 与侧栏「过程」同风格的 Markdown（含代码块） */
+function formatHistoryToolBlock(o: Record<string, unknown>): string | null {
+    const name =
+        pickString(o, 'name', 'toolName', 'tool_name', 'tool') || 'tool';
+    const phase = pickString(o, 'phase', 'status');
+    const header = phase ? `${name} · \`${phase}\`` : name;
+    const lines: string[] = [`### 🔧 ${header}`, ''];
+
+    const args = o.arguments ?? o.args ?? o.input ?? o.parameters;
+    if (args != null) {
+        let s: string;
+        if (typeof args === 'string') {
+            s = args;
+        } else {
+            try {
+                s = JSON.stringify(args, null, 2);
+            } catch {
+                s = String(args);
+            }
+        }
+        if (s.trim()) {
+            lines.push('- **arguments**');
+            lines.push('');
+            lines.push('```json');
+            lines.push(s.length > 12_000 ? `${s.slice(0, 12_000)}\n…` : s);
+            lines.push('```');
+            lines.push('');
+        }
+    }
+
+    let resultText = '';
+    if (typeof o.content === 'string' && o.content.trim()) {
+        resultText = o.content;
+    } else if (typeof o.text === 'string' && o.text.trim()) {
+        resultText = o.text;
+    } else {
+        const r = o.result ?? o.output ?? o.message;
+        if (typeof r === 'string') resultText = r;
+        else if (r != null) {
+            try {
+                resultText = JSON.stringify(r, null, 2);
+            } catch {
+                resultText = String(r);
+            }
+        }
+    }
+
+    if (resultText.trim()) {
+        lines.push('- **result**');
+        lines.push('');
+        if (resultText.includes('\n') || resultText.length > 200) {
+            lines.push('```text');
+            lines.push(resultText.length > 12_000 ? `${resultText.slice(0, 12_000)}\n…` : resultText);
+            lines.push('```');
+        } else {
+            lines.push(`  \`${resultText.replace(/`/g, "'")}\``);
+        }
+        lines.push('');
+    }
+
+    const out = lines.join('\n').trim();
+    return out.length > 28 ? out : null;
+}
+
 /** One history row -> plain text + role */
 export function normalizeHistoryRow(m: unknown): { role: 'user' | 'assistant'; content: string; ts: string } | null {
     if (!m || typeof m !== 'object') return null;
     const o = m as Record<string, unknown>;
     const roleRaw = typeof o.role === 'string' ? o.role.toLowerCase() : '';
-    if (roleRaw === 'tool' || roleRaw === 'tool_result' || roleRaw === 'system') {
+    if (roleRaw === 'system') {
         return null;
+    }
+
+    const ts =
+        pickString(o, 'timestamp', 'ts', 'createdAt', 'time') ||
+        (typeof o.id === 'number' ? String(o.id) : '') ||
+        new Date().toISOString();
+
+    if (roleRaw === 'tool' || roleRaw === 'tool_result') {
+        const block = formatHistoryToolBlock(o);
+        if (!block) return null;
+        return { role: 'assistant', content: block, ts };
     }
     const role: 'user' | 'assistant' =
         roleRaw === 'user' || roleRaw === 'human' ? 'user' : 'assistant';
@@ -118,11 +193,6 @@ export function normalizeHistoryRow(m: unknown): { role: 'user' | 'assistant'; c
     } else {
         content = extractTextContent(o.body ?? o.outputText ?? o.delta);
     }
-
-    const ts =
-        pickString(o, 'timestamp', 'ts', 'createdAt', 'time') ||
-        (typeof o.id === 'number' ? String(o.id) : '') ||
-        new Date().toISOString();
 
     if (!content.trim()) return null;
     return { role, content, ts };

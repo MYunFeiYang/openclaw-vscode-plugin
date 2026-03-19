@@ -92,6 +92,7 @@ npm run pack              # 等价于 vsce 执行一次 vscode:prepublish（comp
    - `client`: `{ id: "cli", version, platform: "macos", mode: "cli" }`
    - `role`: `"operator"`
    - `scopes`: **`["operator.read", "operator.write", "operator.admin"]`**（`chat.send` 等需 write；含 admin 与官方 scope 策略一致）
+   - **`caps`**: **`["tool-events"]`**（官方 `GATEWAY_CLIENT_CAPS.TOOL_EVENTS`）。未带此项时，Gateway 不会在 `chat.send` 后把你的连接登记为工具事件接收方，侧栏「过程」里往往只有 `Gateway · started` / `运行 · start|end`，**看不到具体工具名**。
    - `auth`: `{ token }`（对应设置项 `openclaw.apiKey`）
    - **`device`**（device auth v2）：
      - **`device.id`**：`SHA256(rawEd25519PublicKey32Bytes)` 的 **64 位 hex**

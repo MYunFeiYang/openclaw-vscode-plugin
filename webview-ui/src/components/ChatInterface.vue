@@ -16,7 +16,11 @@
       </el-button-group>
     </div>
 
-    <div class="chat-messages" ref="messagesContainer">
+    <div
+      class="chat-messages"
+      ref="messagesContainer"
+      @scroll.passive="onMessagesScroll"
+    >
       <div v-if="!currentSession" class="chat-empty">
         <p class="chat-empty-title">未选择会话</p>
         <p class="chat-empty-desc">在「会话」里选一个会话或新建，再回来聊天。</p>
@@ -40,8 +44,55 @@
             <span class="message-time">{{ formatTime(message.timestamp) }}</span>
           </div>
 
-          <div class="message-content">
-            <div class="text-content" v-html="formatContent(message.content)"></div>
+          <div
+            :class="[
+              'message-content',
+              { 'message-content--streaming': message.role === 'assistant' && message.streaming }
+            ]"
+          >
+            <p
+              v-if="
+                message.role === 'assistant' &&
+                message.streaming &&
+                !message.content?.trim() &&
+                !(message.streamActivity?.length)
+              "
+              class="stream-wait-hint"
+            >
+              已发送至 Gateway，等待首段输出…
+            </p>
+
+            <details
+              v-if="message.streamActivity?.length"
+              class="stream-activity"
+              :open="true"
+            >
+              <summary class="stream-activity-summary">
+                <span class="stream-activity-label">过程</span>
+                <span class="stream-activity-count">{{ message.streamActivity.length }}</span>
+              </summary>
+              <ol class="stream-activity-list">
+                <li
+                  v-for="(row, idx) in message.streamActivity"
+                  :key="`${message.id}-sa-${idx}-${row.at}`"
+                  class="stream-activity-item"
+                >
+                  <div class="stream-activity-line">{{ row.line }}</div>
+                  <div
+                    v-if="row.body"
+                    class="stream-activity-rich"
+                    v-html="formatActivityMarkdown(row.body)"
+                  />
+                </li>
+              </ol>
+            </details>
+
+            <div class="text-content" v-html="formatActivityMarkdown(message.content)"></div>
+            <span
+              v-if="message.role === 'assistant' && message.streaming"
+              class="stream-cursor"
+              aria-hidden="true"
+            />
 
             <div v-if="message.codeBlocks && message.codeBlocks.length > 0" class="code-blocks">
               <div v-for="(block, index) in message.codeBlocks" :key="index" class="code-block">
@@ -64,7 +115,7 @@
         </div>
       </template>
 
-      <div v-if="isLoading" class="loading-message">
+      <div v-if="showGlobalLoading" class="loading-message">
         <el-icon class="is-loading"><Loading /></el-icon>
         <span>OpenClaw 正在思考...</span>
       </div>
@@ -77,7 +128,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch, nextTick } from 'vue'
+import { ref, watch, nextTick, computed } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useChatStore } from '../stores/chat'
 import ChatInput from './ChatInput.vue'
@@ -89,20 +140,104 @@ const chatStore = useChatStore()
 const { currentSession, isLoading } = storeToRefs(chatStore)
 const messagesContainer = ref<HTMLElement>()
 
-// 监听消息变化，自动滚动到底部
+/** 距底部小于此值视为「在底部」，流式输出时才自动滚到底 */
+const SCROLL_TAIL_THRESHOLD_PX = 80
+
+function distanceFromBottom(el: HTMLElement): number {
+  return el.scrollHeight - el.scrollTop - el.clientHeight
+}
+
+function isNearBottom(el: HTMLElement): boolean {
+  return distanceFromBottom(el) <= SCROLL_TAIL_THRESHOLD_PX
+}
+
+/**
+ * 用户是否在跟随最新内容：手动把滚动条往上拖后为 false，再滚回底部后为 true。
+ * 程序设 scrollTop 也会触发 scroll，会重新变为 true。
+ */
+const stickToBottom = ref(true)
+
+function onMessagesScroll() {
+  const el = messagesContainer.value
+  if (!el) return
+  stickToBottom.value = isNearBottom(el)
+}
+
+/**
+ * 只要已有「流式占位」助手气泡，就不再显示底部「正在思考」条，
+ * 避免首条过程/正文到达时整条消失导致布局上下跳（抖动）。
+ */
+const showGlobalLoading = computed(() => {
+  if (!isLoading.value) return false
+  const msgs = currentSession.value?.messages
+  if (msgs?.some((m) => m.role === 'assistant' && m.streaming)) return false
+  return true
+})
+
+const streamScrollKey = computed(() => {
+  const msgs = currentSession.value?.messages
+  const s = msgs && [...msgs].reverse().find((m) => m.role === 'assistant' && m.streaming)
+  if (!s) return ''
+  const bodyLen =
+    s.streamActivity?.reduce((acc, r) => acc + (r.body?.length ?? 0), 0) ?? 0
+  return `${s.content?.length ?? 0}:${s.streamActivity?.length ?? 0}:${bodyLen}`
+})
+
+/** 流式阶段合并滚动：仅在用户仍「贴底」时跟随 */
+let streamScrollTimer: ReturnType<typeof setTimeout> | null = null
+function scrollStreamToBottom() {
+  if (streamScrollTimer != null) clearTimeout(streamScrollTimer)
+  streamScrollTimer = setTimeout(() => {
+    streamScrollTimer = null
+    void nextTick(() => {
+      const el = messagesContainer.value
+      if (!el || !stickToBottom.value) return
+      el.scrollTop = el.scrollHeight
+    })
+  }, 140)
+}
+
+/** 本地刚点发送：强制跟到底部（不受此前 stick 状态影响） */
+let pendingScrollAfterSend = false
+
+// 新消息 / 换会话：高亮；仅贴底、换会话或刚发送时滚到底
 watch(
-  () => [currentSession.value?.messages.length, currentSession.value?.id],
-  async () => {
+  () => [currentSession.value?.messages.length, currentSession.value?.id] as const,
+  async (newVal, oldVal) => {
     await nextTick()
-    if (messagesContainer.value) {
-      messagesContainer.value.scrollTop = messagesContainer.value.scrollHeight
+    const el = messagesContainer.value
+    if (el) {
+      const idChanged = oldVal != null && newVal[1] !== oldVal[1]
+      if (pendingScrollAfterSend || idChanged || stickToBottom.value) {
+        el.scrollTop = el.scrollHeight
+      }
+      pendingScrollAfterSend = false
     }
     Prism.highlightAll()
   }
 )
 
+watch(streamScrollKey, () => {
+  scrollStreamToBottom()
+})
+
+watch(isLoading, async (loading, wasLoading) => {
+  if (wasLoading && !loading) {
+    await nextTick()
+    const el = messagesContainer.value
+    if (el && stickToBottom.value) {
+      el.scrollTop = el.scrollHeight
+    }
+    Prism.highlightAll()
+  }
+})
+
 function handleSendMessage(text: string) {
-  chatStore.sendMessageToOpenClaw(text)
+  const t = text?.trim()
+  if (!t) return
+  pendingScrollAfterSend = true
+  stickToBottom.value = true
+  chatStore.sendMessageToOpenClaw(t)
 }
 
 function formatTime(timestamp: Date): string {
@@ -116,13 +251,44 @@ function formatTime(timestamp: Date): string {
   return timestamp.toLocaleDateString()
 }
 
-function formatContent(content: string): string {
-  // 简单的Markdown格式转换
-  return content
-    .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
-    .replace(/\*(.*?)\*/g, '<em>$1</em>')
-    .replace(/`(.*?)`/g, '<code>$1</code>')
-    .replace(/\n/g, '<br>')
+function escapeHtml(s: string): string {
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+}
+
+/** 过程条 Markdown：围栏代码块 + 与历史类似的行内强调（先抽代码块再 escape 正文） */
+function formatActivityMarkdown(raw: string): string {
+  if (!raw) return ''
+  const parts: string[] = []
+  let last = 0
+  const fence = /```([\w-]*)\s*\n([\s\S]*?)```/g
+  let m: RegExpExecArray | null
+  while ((m = fence.exec(raw)) !== null) {
+    const before = raw.slice(last, m.index)
+    if (before.trim()) parts.push(formatActivityMarkdownSegment(before))
+    const code = escapeHtml(m[2].replace(/\n$/, ''))
+    const lang = (m[1] || 'text').replace(/\W/g, '') || 'text'
+    parts.push(
+      `<pre class="stream-activity-pre"><code class="language-${lang}">${code}</code></pre>`
+    )
+    last = m.index + m[0].length
+  }
+  const rest = raw.slice(last)
+  if (rest.trim()) parts.push(formatActivityMarkdownSegment(rest))
+  return parts.join('')
+}
+
+function formatActivityMarkdownSegment(s: string): string {
+  let t = escapeHtml(s)
+  t = t.replace(/^### (.+)$/gm, '<strong class="activity-md-h3">$1</strong>')
+  t = t.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+  t = t.replace(/\*(.+?)\*/g, '<em>$1</em>')
+  t = t.replace(/`([^`]+)`/g, '<code>$1</code>')
+  t = t.replace(/\n/g, '<br>')
+  return t
 }
 
 function copyCode(code: string) {
@@ -205,7 +371,8 @@ function exportSession() {
   overflow-x: hidden;
   padding: 12px;
   background: var(--vscode-editor-background);
-  scroll-behavior: smooth;
+  /* 流式时脚本频繁设 scrollTop，smooth 会与脚本打架产生抖动 */
+  scroll-behavior: auto;
 }
 
 .chat-empty {
@@ -286,6 +453,149 @@ function exportSession() {
   border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
   border-radius: 8px;
   padding: 10px 12px;
+}
+
+.message-content--streaming {
+  border-color: var(--vscode-focusBorder, var(--vscode-panel-border));
+  /* 避免外层 box-shadow 每帧重绘加重「闪烁感」 */
+}
+
+.stream-wait-hint {
+  margin: 0 0 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--vscode-descriptionForeground);
+}
+
+.stream-activity {
+  margin: 0 0 10px;
+  border-radius: 6px;
+  background: var(--vscode-editor-inactiveSelectionBackground);
+  border: 1px solid var(--vscode-panel-border);
+  overflow: hidden;
+}
+
+.stream-activity-summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  font-size: 11px;
+  color: var(--vscode-descriptionForeground);
+  user-select: none;
+}
+
+.stream-activity-summary::-webkit-details-marker {
+  display: none;
+}
+
+.stream-activity-label {
+  font-weight: 600;
+  color: var(--vscode-foreground);
+}
+
+.stream-activity-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  font-size: 10px;
+  background: var(--vscode-badge-background);
+  color: var(--vscode-badge-foreground);
+}
+
+.stream-activity-list {
+  margin: 0;
+  padding: 0 10px 8px 26px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--vscode-descriptionForeground);
+  font-family: var(--vscode-editor-font-family);
+}
+
+.stream-activity-list li {
+  margin: 2px 0;
+}
+
+.stream-activity-item {
+  margin: 8px 0 12px;
+}
+
+.stream-activity-line {
+  font-weight: 600;
+  color: var(--vscode-foreground);
+  margin-bottom: 4px;
+}
+
+.stream-activity-rich {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--vscode-editor-foreground);
+}
+
+.stream-activity-rich :deep(.activity-md-h3) {
+  display: block;
+  margin: 0 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.stream-activity-rich :deep(code) {
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: var(--vscode-textCodeBlock-background, rgba(127, 127, 127, 0.15));
+  font-size: 10px;
+}
+
+.stream-activity-pre {
+  margin: 6px 0 8px;
+  padding: 8px 10px;
+  overflow-x: auto;
+  max-height: 280px;
+  overflow-y: auto;
+  border-radius: 4px;
+  background: var(--vscode-textCodeBlock-background, var(--vscode-editor-inactiveSelectionBackground));
+  border: 1px solid var(--vscode-panel-border);
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.stream-activity-pre code {
+  font-family: var(--vscode-editor-font-family);
+  white-space: pre;
+}
+
+.stream-cursor {
+  display: inline-block;
+  width: 4px;
+  height: 0.85em;
+  margin-left: 3px;
+  vertical-align: text-bottom;
+  background: var(--vscode-textLink-foreground);
+  border-radius: 1px;
+  flex-shrink: 0;
+  /* 仅光标自身做 opacity，减少整页合成层抖动 */
+  animation: stream-cursor-blink 1.2s ease-in-out infinite;
+  will-change: opacity;
+}
+
+@keyframes stream-cursor-blink {
+  0%,
+  45% {
+    opacity: 1;
+  }
+  50%,
+  95% {
+    opacity: 0.25;
+  }
+  100% {
+    opacity: 1;
+  }
 }
 
 .message.user .message-content {

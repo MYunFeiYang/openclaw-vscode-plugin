@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-import { Message, Session, ChatResponse } from '../types'
+import { Message, Session, ChatResponse, CodeBlock } from '../types'
 import { sendMessage, onMessage } from '../utils/vscode'
 import { ElMessage } from 'element-plus'
 
@@ -141,6 +141,24 @@ export const useChatStore = defineStore('chat', () => {
           ElMessage.info('已断开 OpenClaw，会话列表已清空（Gateway 上数据仍在）。')
           break
         }
+        case 'chatStreamDelta': {
+          applyChatStreamDelta(typeof message.text === 'string' ? message.text : '')
+          break
+        }
+        case 'chatStreamActivity': {
+          const line = typeof message.line === 'string' ? message.line : ''
+          const kind = typeof message.kind === 'string' ? message.kind : 'tool'
+          const body = typeof message.body === 'string' && message.body.trim() ? message.body : undefined
+          if (line) appendChatStreamActivity(kind, line, body)
+          break
+        }
+        case 'chatStreamDone': {
+          finalizeChatStream(
+            typeof message.text === 'string' ? message.text : '',
+            Array.isArray(message.codeBlocks) ? (message.codeBlocks as CodeBlock[]) : []
+          )
+          break
+        }
       }
     })
 
@@ -150,6 +168,85 @@ export const useChatStore = defineStore('chat', () => {
   /** 新建 Gateway 会话（列表由扩展 sync 刷新） */
   async function createNewSession() {
     sendMessage('createGatewaySession', { label: 'OpenClaw VS Code' })
+  }
+
+  /** 替换整条 streaming 助手消息，避免 Pinia/Vue 深嵌套赋值不刷新 */
+  function patchStreamingAssistant(patch: Partial<Message>) {
+    const s = currentSession.value
+    if (!s?.messages?.length) return
+    let idx = -1
+    for (let i = s.messages.length - 1; i >= 0; i--) {
+      if (s.messages[i].role === 'assistant' && s.messages[i].streaming) {
+        idx = i
+        break
+      }
+    }
+    if (idx < 0) return
+    const cur = s.messages[idx]
+    s.messages[idx] = { ...cur, ...patch }
+  }
+
+  function applyChatStreamDelta(text: string) {
+    patchStreamingAssistant({ content: text })
+  }
+
+  const MAX_STREAM_ACTIVITY = 72
+  function appendChatStreamActivity(kind: string, line: string, body?: string) {
+    const s = currentSession.value
+    if (!s?.messages?.length) return
+    let idx = -1
+    for (let i = s.messages.length - 1; i >= 0; i--) {
+      if (s.messages[i].role === 'assistant' && s.messages[i].streaming) {
+        idx = i
+        break
+      }
+    }
+    if (idx < 0) return
+    const cur = s.messages[idx]
+    const next = [
+      ...(cur.streamActivity || []),
+      { kind, line, at: Date.now(), ...(body ? { body } : {}) }
+    ]
+    if (next.length > MAX_STREAM_ACTIVITY) {
+      next.splice(0, next.length - MAX_STREAM_ACTIVITY)
+    }
+    s.messages[idx] = { ...cur, streamActivity: next }
+  }
+
+  function finalizeChatStream(text: string, codeBlocks: CodeBlock[]) {
+    isLoading.value = false
+    if (!currentSession.value) return
+
+    const s = currentSession.value
+    let idx = -1
+    for (let i = s.messages.length - 1; i >= 0; i--) {
+      if (s.messages[i].role === 'assistant' && s.messages[i].streaming) {
+        idx = i
+        break
+      }
+    }
+    if (idx >= 0) {
+      const cur = s.messages[idx]
+      s.messages[idx] = {
+        ...cur,
+        content: text,
+        codeBlocks: codeBlocks.length ? codeBlocks : undefined,
+        streaming: false
+      }
+    } else {
+      s.messages.push({
+        id: `asst-${Date.now()}`,
+        role: 'assistant',
+        content: text,
+        timestamp: new Date(),
+        codeBlocks: codeBlocks.length ? codeBlocks : undefined
+      })
+    }
+    s.updatedAt = new Date()
+
+    if (s.messages.length === 2) {
+      s.title = s.messages[0].content.slice(0, 30) + '...'
+    }
   }
 
   async function sendMessageToOpenClaw(text: string) {
@@ -165,6 +262,14 @@ export const useChatStore = defineStore('chat', () => {
       timestamp: new Date()
     }
     currentSession.value.messages.push(userMessage)
+    currentSession.value.messages.push({
+      id: `asst-stream-${Date.now()}`,
+      role: 'assistant',
+      content: '',
+      timestamp: new Date(),
+      streaming: true,
+      streamActivity: []
+    })
     currentSession.value.updatedAt = new Date()
 
     isLoading.value = true
@@ -202,14 +307,30 @@ export const useChatStore = defineStore('chat', () => {
 
     if (!currentSession.value) return
 
-    const errorMessage: Message = {
+    const s = currentSession.value
+    let idx = -1
+    for (let i = s.messages.length - 1; i >= 0; i--) {
+      if (s.messages[i].role === 'assistant' && s.messages[i].streaming) {
+        idx = i
+        break
+      }
+    }
+    if (idx >= 0) {
+      const cur = s.messages[idx]
+      const content =
+        cur.content.trim().length > 0
+          ? `${cur.content}\n\n---\n\n⚠️ ${error}`
+          : `抱歉，出现了错误: ${error}`
+      s.messages[idx] = { ...cur, streaming: false, content }
+      return
+    }
+
+    s.messages.push({
       id: (Date.now() + 1).toString(),
       role: 'assistant',
       content: `抱歉，出现了错误: ${error}`,
       timestamp: new Date()
-    }
-
-    currentSession.value.messages.push(errorMessage)
+    })
   }
 
   async function deleteSession(sessionId: string) {
