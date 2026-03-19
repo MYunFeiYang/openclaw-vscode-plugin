@@ -2,6 +2,8 @@ import * as crypto from 'crypto';
 import type WebSocket from 'ws';
 import { ConfigManager } from '../utils/configManager';
 import {
+    extractSessionCreateKey,
+    isGatewayMethodMissingMessage,
     normalizeChatHistoryPayload,
     normalizeSessionsListPayload,
     sortGatewaySessionsByRecency,
@@ -825,28 +827,55 @@ export class OpenClawService {
         return undefined;
     }
 
+    /**
+     * `ensurePluginSessionKey` 得到的 key 可能暂不在 `sessions.list`（list 滞后或 Gateway 未列出）。
+     * 补一行以便侧栏可选中、与「刚连接尚无列表项」时一致。
+     */
+    private mergePluginSessionRowIfAbsent(sorted: GatewaySessionSummary[]): GatewaySessionSummary[] {
+        const key =
+            this.pluginSessionKey ?? this.configManager.getGlobalState<string>(PLUGIN_SESSION_KEY_STATE);
+        if (!key) return sorted;
+        if (sorted.some((s) => s.key === key)) return sorted;
+        return [
+            {
+                key,
+                title: 'OpenClaw VS Code',
+                updatedAt: new Date().toISOString()
+            },
+            ...sorted
+        ];
+    }
+
     /** 排序后的列表 + 应默认选中的 key（可能 undefined，由调用方再取 [0]）。 */
     pickDefaultGatewaySessionAfterList(raw: NormalizedSessionsList): {
         sorted: GatewaySessionSummary[];
         preferKey: string | undefined;
     } {
-        const sorted = sortGatewaySessionsByRecency(raw.sessions);
+        const sorted0 = sortGatewaySessionsByRecency(raw.sessions);
+        const sorted = this.mergePluginSessionRowIfAbsent(sorted0);
         const keys = new Set(sorted.map((s) => s.key));
         const prefer = this.resolvePreferredSessionKey(keys, raw.activeSessionKey) ?? sorted[0]?.key;
         return { sorted, preferKey: prefer };
     }
 
-    /** 新建会话后拉列表：优先选中新 key（若在列表中）。 */
+    /** 新建会话后拉列表：始终选中新 key；若 list 尚未包含该 key（延迟一致 / 解析差异），插入占位行避免 UI 仍停在旧会话。 */
     pickGatewaySessionAfterCreate(newKey: string, raw: NormalizedSessionsList): {
         sorted: GatewaySessionSummary[];
         preferKey: string | undefined;
     } {
         const sorted = sortGatewaySessionsByRecency(raw.sessions);
         const keys = new Set(sorted.map((s) => s.key));
-        const prefer = keys.has(newKey)
-            ? newKey
-            : (this.resolvePreferredSessionKey(keys, raw.activeSessionKey) ?? sorted[0]?.key);
-        return { sorted, preferKey: prefer };
+        const merged: GatewaySessionSummary[] = keys.has(newKey)
+            ? sorted
+            : [
+                  {
+                      key: newKey,
+                      title: '新会话',
+                      updatedAt: new Date().toISOString()
+                  },
+                  ...sorted
+              ];
+        return { sorted: merged, preferKey: newKey };
     }
 
     /** 某会话的消息历史（chat.history；失败时尝试 sessions.preview）。 */
@@ -879,36 +908,65 @@ export class OpenClawService {
         }
     }
 
-    /** 在 Gateway 上新建会话并返回 session key。 */
+    /**
+     * 侧栏「新建会话」：与连接后首次 `ensurePluginSessionKey` **同一条实现**（`allocatePluginSessionKey`）。
+     * 先 `resetPluginChatSession` 再分配，避免沿用旧缓存。
+     */
     async createSessionOnGateway(label = 'OpenClaw VS Code'): Promise<string> {
-        try {
-            const payload = (await this.sendGatewayRpc('sessions.create', {
-                label
-            })) as { key?: string };
-            if (payload?.key && typeof payload.key === 'string') {
-                return payload.key;
-            }
-        } catch (e) {
-            const msg = (e instanceof Error ? e.message : String(e)).toLowerCase();
-            if (!msg.includes('unknown method')) {
-                throw e;
-            }
-        }
-        const fallback = `openclaw-vscode-${crypto.randomBytes(8).toString('hex')}`;
-        console.warn('OpenClaw: sessions.create 不可用，使用本地生成的 key（可能需在 Gateway 侧识别）:', fallback);
-        return fallback;
+        await this.resetPluginChatSession();
+        return this.allocatePluginSessionKey(label);
     }
 
-    /** 从 Gateway 删除会话条目。 */
+    /** `allocatePluginSessionKey` 在 Gateway 无 `sessions.create` 时生成的占位 key，服务端无对应条目。 */
+    private isLocalFallbackSessionKey(sessionKey: string): boolean {
+        return /^openclaw-vscode-[0-9a-f]{16}$/i.test(String(sessionKey).trim());
+    }
+
+    /** 删除目标在 Gateway 上本来就不存在时，仍视为删除成功（侧栏应去掉该项）。 */
+    private isIgnorableSessionDeleteError(err: Error): boolean {
+        const m = err.message.toLowerCase();
+        return (
+            m.includes('not found') ||
+            m.includes('no such') ||
+            m.includes('does not exist') ||
+            m.includes('unknown session') ||
+            m.includes('session not found') ||
+            m.includes('404') ||
+            m.includes('不存在') ||
+            m.includes('未找到')
+        );
+    }
+
+    /**
+     * 从 Gateway 删除会话；若为本扩展本地占位 key，或 RPC 报「不存在」，不抛错并清理 `pluginSessionKey`（若一致）。
+     */
     async deleteSessionOnGateway(sessionKey: string): Promise<void> {
+        const clearPluginIfMatch = async () => {
+            if (this.pluginSessionKey === sessionKey) {
+                await this.resetPluginChatSession();
+            }
+        };
+
+        if (this.isLocalFallbackSessionKey(sessionKey)) {
+            await clearPluginIfMatch();
+            console.log('OpenClaw: 本地占位会话，跳过 Gateway sessions.delete:', sessionKey);
+            return;
+        }
+
         const attempts = [{ key: sessionKey }, { sessionKey }];
         let lastErr: Error | undefined;
         for (const params of attempts) {
             try {
                 await this.sendGatewayRpc('sessions.delete', params as Record<string, unknown>);
+                await clearPluginIfMatch();
                 return;
             } catch (e) {
                 lastErr = e instanceof Error ? e : new Error(String(e));
+                if (this.isIgnorableSessionDeleteError(lastErr)) {
+                    console.warn('OpenClaw: sessions.delete 视为已清理（服务端无此会话）:', lastErr.message);
+                    await clearPluginIfMatch();
+                    return;
+                }
             }
         }
         throw lastErr ?? new Error('sessions.delete 失败');
@@ -920,6 +978,60 @@ export class OpenClawService {
         await this.configManager.deleteGlobalState(PLUGIN_SESSION_KEY_STATE);
     }
 
+    /**
+     * 分配插件当前专用 sessionKey：`sessions.create`（及 displayName 回退）→ 本地 fallback。
+     * 连接后 hello-ok 首次与会话侧栏「新建」共用此逻辑；结果写入 `pluginSessionKey` 与 globalState。
+     */
+    private async allocatePluginSessionKey(label: string): Promise<string> {
+        try {
+            const payload = await this.sendGatewayRpc('sessions.create', {
+                label
+            });
+            let created = extractSessionCreateKey(payload);
+            if (created) {
+                this.pluginSessionKey = created;
+                await this.configManager.setGlobalState(PLUGIN_SESSION_KEY_STATE, created);
+                console.log('OpenClaw: allocatePluginSessionKey (sessions.create):', created);
+                return created;
+            }
+            try {
+                const p2 = await this.sendGatewayRpc('sessions.create', {
+                    displayName: label
+                });
+                created = extractSessionCreateKey(p2);
+                if (created) {
+                    this.pluginSessionKey = created;
+                    await this.configManager.setGlobalState(PLUGIN_SESSION_KEY_STATE, created);
+                    console.log('OpenClaw: allocatePluginSessionKey (sessions.create displayName):', created);
+                    return created;
+                }
+            } catch {
+                /* noop */
+            }
+            console.warn(
+                'OpenClaw: sessions.create 有响应但未解析到 session key，摘要:',
+                JSON.stringify(payload)?.slice(0, 400)
+            );
+        } catch (e) {
+            const msg = (e instanceof Error ? e.message : String(e)).toLowerCase();
+            if (!isGatewayMethodMissingMessage(msg)) {
+                throw e;
+            }
+            console.warn(
+                'OpenClaw: Gateway 无 sessions.create，将使用本地 fallback key。详情:',
+                e instanceof Error ? e.message : e
+            );
+        }
+        const fallback = `openclaw-vscode-${crypto.randomBytes(8).toString('hex')}`;
+        this.pluginSessionKey = fallback;
+        await this.configManager.setGlobalState(PLUGIN_SESSION_KEY_STATE, fallback);
+        console.warn(
+            'OpenClaw: 已生成本地 sessionKey（非 main）。若 chat.send 失败，请升级含 sessions.create 的 Gateway。',
+            fallback
+        );
+        return fallback;
+    }
+
     private async ensurePluginSessionKey(): Promise<string> {
         if (this.pluginSessionKey) return this.pluginSessionKey;
         const stored = this.configManager.getGlobalState<string>(PLUGIN_SESSION_KEY_STATE);
@@ -927,30 +1039,7 @@ export class OpenClawService {
             this.pluginSessionKey = stored;
             return stored;
         }
-        try {
-            const payload = (await this.sendGatewayRpc('sessions.create', {
-                label: 'OpenClaw VS Code'
-            })) as { key?: string };
-            if (payload?.key && typeof payload.key === 'string') {
-                this.pluginSessionKey = payload.key;
-                await this.configManager.setGlobalState(PLUGIN_SESSION_KEY_STATE, payload.key);
-                console.log('OpenClaw: plugin session (sessions.create):', payload.key);
-                return payload.key;
-            }
-        } catch (e) {
-            const msg = (e instanceof Error ? e.message : String(e)).toLowerCase();
-            if (!msg.includes('unknown method')) {
-                throw e;
-            }
-        }
-        const fallback = `openclaw-vscode-${crypto.randomBytes(8).toString('hex')}`;
-        this.pluginSessionKey = fallback;
-        await this.configManager.setGlobalState(PLUGIN_SESSION_KEY_STATE, fallback);
-        console.warn(
-            'OpenClaw: Gateway 不支持 sessions.create，已生成专用 sessionKey（非 main）。若首条 chat 失败，请升级 Gateway 或检查会话策略。',
-            fallback
-        );
-        return fallback;
+        return this.allocatePluginSessionKey('OpenClaw VS Code');
     }
 
     /** 订阅会话级事件（含 `session.tool` 工具过程镜像）。须在 hello-ok 之后调用。 */

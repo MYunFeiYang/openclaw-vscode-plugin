@@ -31,9 +31,9 @@
 | 会话事件（工具过程） | `sessions.subscribe` / `sessions.unsubscribe`（`req`） | 连接成功后订阅，**否则收不到 Gateway 镜像的 `session.tool`**；断开时取消订阅 |
 | 会话列表 | `sessions.list`（`req`） | 解析返回中的 `key` / `sessionKey`、`title` / `label`、`updatedAt` 等（实现见 `gatewaySessions.ts`） |
 | 历史 | `chat.history`（`req`） | `sessionKey` + 可选 `limit`；失败时回退 **`sessions.preview`** |
-| 新建会话 | `sessions.create`（`req`） | `params: { label }`；返回的 **`key`** 即 `sessionKey` |
-| 删除会话 | `sessions.delete`（`req`） | `sessionKey`（或兼容字段名，见 `openclawService`） |
-| 会话（兼容） | — | 若 `sessions.create` 报 **`unknown method`**，扩展可生成本地 **`openclaw-vscode-<hex>`** 作为 `sessionKey`（仍非 `main`） |
+| 新建会话 | `sessions.create`（`req`） | 与连接后首次会话 **同一实现**（`allocatePluginSessionKey`）：`params: { label }`；侧栏「新建」会先 `reset` 再分配。返回的 **`key`** 即 `sessionKey` |
+| 删除会话 | `sessions.delete`（`req`） | `sessionKey`（或兼容字段名，见 `openclawService`）。**本地占位** `openclaw-vscode-<16位hex>` 不调用 RPC；若 RPC 报「会话不存在」亦视为成功并刷新列表。 |
+| 会话（兼容） | — | 若 Gateway **未实现** `sessions.create`（或错误文案被识别为「方法不存在」），扩展会生成本地 **`openclaw-vscode-<hex>`** 占位；**多数正式 Gateway 不会接受该 key**，`chat.send` 可能失败。**请升级**至官方 [`server-methods-list.ts`](https://github.com/openclaw/openclaw/blob/main/src/gateway/server-methods-list.ts) 中含 **`sessions.create`** 的版本。 |
 | 发消息 | `chat.send`（`req`） | `sessionKey`, `message`, `idempotencyKey` |
 | 收回复 | `event: "chat"` | **`payload.state === "final"`** 时从 `payload.message` 取正文；代码中对 `agent`、`session.message` 等有兜底解析 |
 

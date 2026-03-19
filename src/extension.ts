@@ -124,8 +124,8 @@ export function activate(context: vscode.ExtensionContext) {
                 );
                 return;
             }
-            await openClawService.createSessionOnGateway('OpenClaw VS Code');
-            await mainViewProvider.refreshGatewaySessions();
+            const newKey = await openClawService.createSessionOnGateway('OpenClaw VS Code');
+            await mainViewProvider.pushGatewaySessionsAfterNewKey(newKey);
             void vscode.window.showInformationMessage(
                 '已在 OpenClaw Gateway 创建新会话，列表已刷新。',
                 '知道了'

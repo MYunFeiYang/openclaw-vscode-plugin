@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { OpenClawService, ChatRequest } from '../services/openclawService';
+import type { NormalizedSessionsList } from '../utils/gatewaySessions';
 
 /** Right secondary-sidebar webview: sessions + chat as UI tabs inside one view. */
 export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
@@ -390,20 +391,7 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
             const key = await this.openClawService.createSessionOnGateway(
                 typeof label === 'string' && label.length > 0 ? label : 'OpenClaw VS Code'
             );
-            const raw = await this.openClawService.listGatewaySessions();
-            const { sorted, preferKey } = this.openClawService.pickGatewaySessionAfterCreate(key, raw);
-            if (preferKey) {
-                void this.openClawService.rememberGatewaySessionSelection(preferKey);
-            }
-            this.post({
-                type: 'gatewaySessionsRestored',
-                sessions: sorted.map((s) => ({
-                    key: s.key,
-                    title: s.title,
-                    updatedAt: s.updatedAt
-                })),
-                ...(preferKey != null && preferKey !== '' ? { preferSessionKey: preferKey } : {})
-            });
+            await this.pushGatewaySessionsAfterNewKey(key);
         } catch (e) {
             this.post({
                 type: 'gatewaySessionCreated',
@@ -463,6 +451,31 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
     /** Awaitable refresh (e.g. command palette「新建会话」). */
     async refreshGatewaySessions(): Promise<void> {
         await this.handleSyncGatewaySessions();
+    }
+
+    /**
+     * 新建会话已得到 `key` 后：拉列表、合并占位、**强制**把侧栏当前会话切到该 key（与 Webview `preferSessionKey` 对齐）。
+     * 命令面板「新建会话」须调用本方法，不可再只调 `refreshGatewaySessions()`，否则会按旧规则重选会话。
+     */
+    async pushGatewaySessionsAfterNewKey(key: string): Promise<void> {
+        let raw: NormalizedSessionsList;
+        try {
+            raw = await this.openClawService.listGatewaySessions();
+        } catch (listErr) {
+            console.warn('OpenClaw: sessions.list 在新建后失败，仍用占位会话刷新侧栏:', listErr);
+            raw = { sessions: [] };
+        }
+        const { sorted } = this.openClawService.pickGatewaySessionAfterCreate(key, raw);
+        void this.openClawService.rememberGatewaySessionSelection(key);
+        this.post({
+            type: 'gatewaySessionsRestored',
+            sessions: sorted.map((s) => ({
+                key: s.key,
+                title: s.title,
+                updatedAt: s.updatedAt
+            })),
+            preferSessionKey: key
+        });
     }
 
     private async getWorkspaceFiles(workspacePath: string): Promise<string[]> {

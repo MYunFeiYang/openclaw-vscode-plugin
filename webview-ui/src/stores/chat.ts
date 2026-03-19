@@ -39,17 +39,24 @@ export const useChatStore = defineStore('chat', () => {
     rows: Array<{ key: string; title?: string; updatedAt?: string }>,
     preferKey?: string | null
   ) {
-    const mapped = rows.map(sessionFromGatewayRow)
+    let rowsIn = rows
+    const want =
+      preferKey != null && String(preferKey).length > 0 ? String(preferKey) : ''
+    if (want && !rowsIn.some((r) => r.key === want)) {
+      rowsIn = [
+        { key: want, title: '新会话', updatedAt: new Date().toISOString() },
+        ...rowsIn
+      ]
+    }
+    const mapped = rowsIn.map(sessionFromGatewayRow)
     sessions.value = mapped
     if (mapped.length === 0) {
       currentSession.value = null
       return
     }
     let pick =
-      preferKey != null && preferKey !== ''
-        ? mapped.find((s) => s.gatewaySessionKey === preferKey)
-        : undefined
-    if (!pick && currentSession.value) {
+      want ? mapped.find((s) => s.gatewaySessionKey === want) : undefined
+    if (!pick && !want && currentSession.value) {
       pick = mapped.find((s) => s.gatewaySessionKey === currentSession.value!.gatewaySessionKey)
     }
     currentSession.value = pick ?? mapped[0]
@@ -105,10 +112,13 @@ export const useChatStore = defineStore('chat', () => {
             ElMessage.warning(`同步 Gateway 会话失败: ${err}`)
           }
           const list = Array.isArray(message.sessions) ? message.sessions : []
-          const prefer =
-            message.preferSessionKey !== undefined && message.preferSessionKey !== null
-              ? String(message.preferSessionKey)
-              : currentSession.value?.gatewaySessionKey
+          const hasExplicitPrefer =
+            Object.prototype.hasOwnProperty.call(message, 'preferSessionKey') &&
+            message.preferSessionKey != null &&
+            String(message.preferSessionKey).length > 0
+          const prefer = hasExplicitPrefer
+            ? String(message.preferSessionKey)
+            : currentSession.value?.gatewaySessionKey
           applyGatewaySessionList(list, prefer)
           break
         }

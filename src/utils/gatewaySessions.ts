@@ -34,6 +34,62 @@ export type NormalizedSessionsList = {
     activeSessionKey?: string;
 };
 
+const CREATE_KEY_WRAP_KEYS = ['data', 'result', 'value', 'body', 'response', 'payload', 'session', 'item'] as const;
+
+/**
+ * `sessions.create`（等）响应 payload 上解析会话 key；不同 Gateway 版本字段名或嵌套层级可能不同。
+ */
+export function extractSessionCreateKey(payload: unknown, depth = 0): string | undefined {
+    if (depth > 8 || payload == null) return undefined;
+    if (typeof payload === 'string') {
+        const t = payload.trim();
+        if (t.startsWith('{') || t.startsWith('[')) {
+            try {
+                return extractSessionCreateKey(JSON.parse(t) as unknown, depth + 1);
+            } catch {
+                return undefined;
+            }
+        }
+        return undefined;
+    }
+    if (Array.isArray(payload) && payload.length > 0) {
+        return extractSessionCreateKey(payload[0], depth + 1);
+    }
+    if (typeof payload !== 'object') return undefined;
+    const p = payload as Record<string, unknown>;
+    const top = pickString(p, 'key', 'sessionKey', 'session_id', 'sessionId', 'id', 'sid');
+    if (top) return top;
+    for (const w of CREATE_KEY_WRAP_KEYS) {
+        const inner = p[w];
+        if (inner != null) {
+            const k = extractSessionCreateKey(inner, depth + 1);
+            if (k) return k;
+        }
+    }
+    return undefined;
+}
+
+/** Gateway 表示「没有这个方法 / 未实现」时的常见 error 文案（不区分大小写调用方已 toLowerCase）。 */
+export function isGatewayMethodMissingMessage(messageLower: string): boolean {
+    if (!messageLower) return false;
+    const needles = [
+        'unknown method',
+        'method not found',
+        'unsupported method',
+        'no such method',
+        'unrecognized method',
+        'invalid method',
+        'not a valid method',
+        'unknown_method',
+        'method_not_found',
+        'rpc not found',
+        '未知方法',
+        '方法不存在',
+        '不支持该方法'
+    ];
+    return needles.some((n) => messageLower.includes(n));
+}
+
 /** Parse sessions.list `payload` into a flat list + optional active session hint. */
 export function normalizeSessionsListPayload(payload: unknown): NormalizedSessionsList {
     let rows: unknown[] = [];

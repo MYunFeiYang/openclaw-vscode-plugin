@@ -108,7 +108,7 @@ npm run pack              # 等价于 vsce 执行一次 vscode:prepublish（comp
 
 ### 连接成功后的会话与聊天
 
-- **`sessions.create`**（若 Gateway 支持）：hello-ok 后调用，`params: { label: "OpenClaw VS Code" }`，响应中的 **`key`** 持久化为插件专用会话（**非 `main`**）。若返回 **`unknown method: sessions.create`**（旧版/裁剪 Gateway），则生成本地 **`openclaw-vscode-<hex>`** 作为 `sessionKey` 并持久化。
+- **`sessions.create`**（若 Gateway 支持）：hello-ok 后 **`ensurePluginSessionKey`** 与侧栏「新建会话」**共用**同一套 **`allocatePluginSessionKey`**（`label` / `displayName` 回退、再本地 fallback）。侧栏「新建」会先 **`resetPluginChatSession`** 再分配，避免沿用旧缓存。响应中的 **`key`** 持久化为插件专用会话（**非 `main`**）。若 Gateway 无此方法，则生成本地 **`openclaw-vscode-<hex>`**。
 - **`chat.send`**：`sessionKey`、`message`、`idempotencyKey`（与本次 `req` 的 `id` 一致即可）。侧效应方法需 idempotency，与官方一致。
 - **收稿**：优先等待 **`event: "chat"`** 且 **`payload.state === "final"`**，从 `payload.message` 解析正文（并兼容 `agent` / `session.message` 等兜底）。**聊天不经过 HTTP**。
 
