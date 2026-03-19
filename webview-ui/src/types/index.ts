@@ -67,7 +67,7 @@ export interface VSCodeMessage {
   success?: boolean
   message?: string
   /** Extension → webview: switch main UI tab */
-  tab?: 'sessions' | 'chat'
+  tab?: 'sessions' | 'chat' | 'settings'
   /** Gateway sync: session rows */
   sessions?: Array<{ key: string; title?: string; updatedAt?: string }>
   error?: string

@@ -28,11 +28,17 @@ class OpenClawActivityLauncherProvider implements vscode.TreeDataProvider<vscode
     }
 }
 
+/** 视图标题栏「连接 / 断开」与 `when: openclaw.gatewayConnected` 同步 */
+function syncOpenclawGatewayContext(connected: boolean): void {
+    void vscode.commands.executeCommand('setContext', 'openclaw.gatewayConnected', connected);
+}
+
 export function activate(context: vscode.ExtensionContext) {
     console.log('OpenClaw VSCode extension is now active!');
 
     const configManager = new ConfigManager(context);
     const openClawService = new OpenClawService(configManager);
+    syncOpenclawGatewayContext(openClawService.getConnectionStatus());
 
     const mainViewProvider = new OpenClawMainViewProvider(context.extensionUri, openClawService);
     context.subscriptions.push(
@@ -48,20 +54,30 @@ export function activate(context: vscode.ExtensionContext) {
         autocompleteProvider
     );
 
+    let openclawStatusBar: vscode.StatusBarItem | undefined;
+    const refreshOpenclawStatusBar = () => {
+        if (!openclawStatusBar) return;
+        openclawStatusBar.text = openClawService.getConnectionStatus()
+            ? '$(pass) OpenClaw'
+            : '$(link) OpenClaw';
+    };
+
     const connectCommand = vscode.commands.registerCommand('openclawNode.connect', async () => {
         try {
             await openClawService.connect();
-            vscode.window.showInformationMessage('Connected to OpenClaw successfully!');
+            void vscode.window.showInformationMessage('已连接 OpenClaw Gateway', '知道了');
             mainViewProvider.notifyGatewayConnected();
+            refreshOpenclawStatusBar();
         } catch (error) {
-            vscode.window.showErrorMessage(`Failed to connect to OpenClaw: ${error}`);
+            void vscode.window.showErrorMessage(`连接失败: ${error}`, '知道了');
         }
     });
 
     const disconnectCommand = vscode.commands.registerCommand('openclawNode.disconnect', async () => {
         await openClawService.disconnect();
         mainViewProvider.notifyGatewayDisconnected();
-        vscode.window.showInformationMessage('Disconnected from OpenClaw');
+        refreshOpenclawStatusBar();
+        void vscode.window.showInformationMessage('已断开 OpenClaw', '知道了');
     });
 
     const showChatCommand = vscode.commands.registerCommand('openclawNode.showChat', async () => {
@@ -69,38 +85,55 @@ export function activate(context: vscode.ExtensionContext) {
         mainViewProvider.focusChatTab();
     });
 
+    const openSettingsCommand = vscode.commands.registerCommand('openclawNode.openSettings', async () => {
+        await mainViewProvider.reveal(false);
+        mainViewProvider.focusSettingsTab();
+    });
+
     const statusBarClickCommand = vscode.commands.registerCommand('openclawNode.statusBarClick', async () => {
         const pick = await vscode.window.showQuickPick(
             [
-                { label: 'Connect to OpenClaw', detail: 'Connect to Gateway', value: 'connect' },
-                { label: 'Disconnect', detail: 'Disconnect from Gateway', value: 'disconnect' },
-                { label: 'Open Chat', detail: 'Focus OpenClaw (right sidebar, 聊天 tab)', value: 'chat' }
+                { label: '$(debug-start) 连接 Gateway', detail: 'WebSocket 连接 OpenClaw', value: 'connect' },
+                { label: '$(debug-stop) 断开 Gateway', detail: '关闭连接', value: 'disconnect' },
+                { label: '$(layout-sidebar-right) 打开侧栏聊天', detail: '聚焦右侧 OpenClaw 视图', value: 'chat' },
+                { label: '$(settings-gear) 连接与设置', detail: 'Host / Port / Token，WebSocket 测试连接', value: 'settings' }
             ],
             { placeHolder: 'OpenClaw' }
         );
         if (pick?.value === 'connect') await vscode.commands.executeCommand('openclawNode.connect');
         else if (pick?.value === 'disconnect') await vscode.commands.executeCommand('openclawNode.disconnect');
         else if (pick?.value === 'chat') await vscode.commands.executeCommand('openclawNode.showChat');
+        else if (pick?.value === 'settings') await vscode.commands.executeCommand('openclawNode.openSettings');
     });
 
     const toggleAutocompleteCommand = vscode.commands.registerCommand('openclawNode.toggleAutocomplete', async () => {
         const currentState = configManager.get('enableAutocomplete');
         await configManager.set('enableAutocomplete', !currentState);
-        vscode.window.showInformationMessage(`Autocomplete ${!currentState ? 'enabled' : 'disabled'}`);
+        void vscode.window.showInformationMessage(
+            `Autocomplete ${!currentState ? 'enabled' : 'disabled'}`,
+            '知道了'
+        );
     });
 
     const newChatSessionCommand = vscode.commands.registerCommand('openclawNode.newChatSession', async () => {
         try {
             if (!openClawService.getConnectionStatus()) {
-                vscode.window.showWarningMessage('请先 Connect，再在 Gateway 上新建会话。');
+                void vscode.window.showWarningMessage(
+                    '请先点击侧栏「连接」连接 Gateway，再新建会话。',
+                    '知道了'
+                );
                 return;
             }
             await openClawService.createSessionOnGateway('OpenClaw VS Code');
             await mainViewProvider.refreshGatewaySessions();
-            vscode.window.showInformationMessage('已在 OpenClaw Gateway 创建新会话，列表已刷新。');
+            void vscode.window.showInformationMessage(
+                '已在 OpenClaw Gateway 创建新会话，列表已刷新。',
+                '知道了'
+            );
         } catch (e) {
-            vscode.window.showErrorMessage(
-                `新建 Gateway 会话失败: ${e instanceof Error ? e.message : String(e)}`
+            void vscode.window.showErrorMessage(
+                `新建 Gateway 会话失败: ${e instanceof Error ? e.message : String(e)}`,
+                '知道了'
             );
         }
     });
@@ -116,18 +149,19 @@ export function activate(context: vscode.ExtensionContext) {
         connectCommand,
         disconnectCommand,
         showChatCommand,
+        openSettingsCommand,
         statusBarClickCommand,
         toggleAutocompleteCommand,
         newChatSessionCommand
     );
 
     try {
-        const statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
-        statusBarItem.text = '$(link) OpenClaw';
-        statusBarItem.tooltip = 'Click to connect or open chat (right sidebar)';
-        statusBarItem.command = 'openclawNode.statusBarClick';
-        statusBarItem.show();
-        context.subscriptions.push(statusBarItem);
+        openclawStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
+        openclawStatusBar.tooltip = '连接 / 断开 Gateway，或打开侧栏聊天';
+        openclawStatusBar.command = 'openclawNode.statusBarClick';
+        refreshOpenclawStatusBar();
+        openclawStatusBar.show();
+        context.subscriptions.push(openclawStatusBar);
     } catch (e) {
         console.warn('OpenClaw: could not create status bar item', e);
     }

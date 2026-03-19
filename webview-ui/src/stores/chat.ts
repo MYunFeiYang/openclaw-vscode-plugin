@@ -2,9 +2,9 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { Message, Session, ChatResponse, CodeBlock } from '../types'
 import { sendMessage, onMessage } from '../utils/vscode'
-import { ElMessage } from 'element-plus'
+import { ElMessage } from '../utils/el-message-dismiss'
 
-export type MainTab = 'sessions' | 'chat'
+export type MainTab = 'sessions' | 'chat' | 'settings'
 
 export const useChatStore = defineStore('chat', () => {
   const sessions = ref<Session[]>([])
@@ -94,7 +94,7 @@ export const useChatStore = defineStore('chat', () => {
           workspaceFiles.value = message.files || []
           break
         case 'selectTab':
-          if (message.tab === 'sessions' || message.tab === 'chat') {
+          if (message.tab === 'sessions' || message.tab === 'chat' || message.tab === 'settings') {
             setActiveMainTab(message.tab)
           }
           break

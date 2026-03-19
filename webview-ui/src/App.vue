@@ -11,6 +11,11 @@
           <ChatInterface />
         </div>
       </el-tab-pane>
+      <el-tab-pane label="设置" name="settings">
+        <div class="tab-pane-body tab-pane-body--settings">
+          <SettingsPanel />
+        </div>
+      </el-tab-pane>
     </el-tabs>
   </div>
 </template>
@@ -19,8 +24,9 @@
 import { ref, computed, onMounted } from 'vue'
 import SessionList from './components/SessionList.vue'
 import ChatInterface from './components/ChatInterface.vue'
+import SettingsPanel from './components/SettingsPanel.vue'
 import { useVSCodeAPI } from './utils/vscode'
-import { useChatStore } from './stores/chat'
+import { useChatStore, type MainTab } from './stores/chat'
 
 const isDarkTheme = ref(false)
 const vscode = useVSCodeAPI()
@@ -28,7 +34,7 @@ const chatStore = useChatStore()
 
 const activeTab = computed({
   get: () => chatStore.activeMainTab,
-  set: (v: string) => chatStore.setActiveMainTab(v as 'sessions' | 'chat')
+  set: (v: string) => chatStore.setActiveMainTab(v as MainTab)
 })
 
 onMounted(() => {
@@ -96,5 +102,10 @@ onMounted(() => {
 
 .tab-pane-body--chat {
   background: var(--vscode-editor-background);
+}
+
+.tab-pane-body--settings {
+  background: var(--vscode-editor-background);
+  overflow: auto;
 }
 </style>

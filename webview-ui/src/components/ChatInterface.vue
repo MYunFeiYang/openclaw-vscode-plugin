@@ -4,16 +4,37 @@
       <h3 class="chat-title" :title="currentSession?.title || '新会话'">
         {{ currentSession?.title || '新会话' }}
       </h3>
-      <el-button-group class="chat-header-actions" size="small">
-        <el-button @click="clearCurrentSession" :disabled="!currentSession?.messages?.length">
-          <el-icon><Delete /></el-icon>
-          清空
+      <el-dropdown
+        class="chat-header-dropdown"
+        trigger="click"
+        :disabled="!currentSession"
+        @command="handleHeaderCommand"
+      >
+        <el-button
+          size="small"
+          text
+          class="chat-header-menu-btn"
+          :disabled="!currentSession"
+          title="会话操作"
+        >
+          <el-icon><MoreFilled /></el-icon>
         </el-button>
-        <el-button @click="exportSession" :disabled="!currentSession?.messages?.length">
-          <el-icon><Download /></el-icon>
-          导出
-        </el-button>
-      </el-button-group>
+        <template #dropdown>
+          <el-dropdown-menu>
+            <el-dropdown-item
+              command="clear"
+              :disabled="!currentSession?.messages?.length"
+            >
+              <el-icon class="dropdown-item-icon"><Delete /></el-icon>
+              清空当前对话
+            </el-dropdown-item>
+            <el-dropdown-item command="export" :disabled="!currentSession?.messages?.length" divided>
+              <el-icon class="dropdown-item-icon"><Download /></el-icon>
+              导出为文本…
+            </el-dropdown-item>
+          </el-dropdown-menu>
+        </template>
+      </el-dropdown>
     </div>
 
     <div
@@ -65,11 +86,13 @@
             <details
               v-if="message.streamActivity?.length"
               class="stream-activity"
-              :open="true"
+              :open="shouldExpandProcess(message)"
             >
               <summary class="stream-activity-summary">
+                <span class="stream-activity-chevron" aria-hidden="true" />
                 <span class="stream-activity-label">过程</span>
                 <span class="stream-activity-count">{{ message.streamActivity.length }}</span>
+                <span v-if="!message.streaming" class="stream-activity-hint">详情</span>
               </summary>
               <ol class="stream-activity-list">
                 <li
@@ -87,7 +110,24 @@
               </ol>
             </details>
 
-            <div class="text-content" v-html="formatActivityMarkdown(message.content)"></div>
+            <details
+              v-if="foldAssistantReply(message)"
+              class="assistant-reply-fold"
+            >
+              <summary class="assistant-reply-fold__summary">
+                <span class="assistant-reply-fold__chevron" aria-hidden="true" />
+                <span class="assistant-reply-fold__title">长回复</span>
+                <span class="assistant-reply-fold__meta">约 {{ message.content.length }} 字 · 展开全文</span>
+              </summary>
+              <div class="assistant-reply-fold__body">
+                <div class="text-content" v-html="formatActivityMarkdown(message.content)"></div>
+              </div>
+            </details>
+            <div
+              v-else
+              class="text-content"
+              v-html="formatActivityMarkdown(message.content)"
+            />
             <span
               v-if="message.role === 'assistant' && message.streaming"
               class="stream-cursor"
@@ -131,14 +171,35 @@
 import { ref, watch, nextTick, computed } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useChatStore } from '../stores/chat'
+import type { Message } from '../types'
 import ChatInput from './ChatInput.vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage } from '../utils/el-message-dismiss'
 import Prism from 'prismjs'
 import 'prismjs/themes/prism-tomorrow.css'
 
 const chatStore = useChatStore()
 const { currentSession, isLoading } = storeToRefs(chatStore)
 const messagesContainer = ref<HTMLElement>()
+
+/** 流式进行时自动展开「过程」；结束后默认收起，避免长报告占满首屏 */
+function shouldExpandProcess(message: Message): boolean {
+  return message.role === 'assistant' && Boolean(message.streaming)
+}
+
+/** 已完成且超长助手回复折叠，减轻侧栏压迫感 */
+const ASSISTANT_REPLY_FOLD_CHARS = 2200
+function foldAssistantReply(message: Message): boolean {
+  return (
+    message.role === 'assistant' &&
+    !message.streaming &&
+    (message.content?.length ?? 0) >= ASSISTANT_REPLY_FOLD_CHARS
+  )
+}
+
+function handleHeaderCommand(cmd: string) {
+  if (cmd === 'clear') clearCurrentSession()
+  else if (cmd === 'export') exportSession()
+}
 
 /** 距底部小于此值视为「在底部」，流式输出时才自动滚到底 */
 const SCROLL_TAIL_THRESHOLD_PX = 80
@@ -360,8 +421,17 @@ function exportSession() {
   white-space: nowrap;
 }
 
-.chat-header-actions {
+.chat-header-dropdown {
   flex-shrink: 0;
+}
+
+.chat-header-menu-btn {
+  padding: 4px 8px;
+}
+
+:deep(.dropdown-item-icon) {
+  margin-right: 8px;
+  vertical-align: middle;
 }
 
 .chat-messages {
@@ -448,11 +518,21 @@ function exportSession() {
 }
 
 .message-content {
-  max-width: min(100%, 560px);
+  box-sizing: border-box;
   background: var(--vscode-textBlockQuote-background, var(--vscode-editor-inactiveSelectionBackground));
   border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
   border-radius: 8px;
   padding: 10px 12px;
+}
+
+.message.assistant .message-content {
+  max-width: 100%;
+  width: 100%;
+}
+
+.message.user .message-content {
+  max-width: min(520px, 92%);
+  width: auto;
 }
 
 .message-content--streaming {
@@ -481,7 +561,7 @@ function exportSession() {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 10px;
+  padding: 8px 10px;
   font-size: 11px;
   color: var(--vscode-descriptionForeground);
   user-select: none;
@@ -489,6 +569,30 @@ function exportSession() {
 
 .stream-activity-summary::-webkit-details-marker {
   display: none;
+}
+
+.stream-activity-chevron {
+  display: inline-block;
+  width: 0;
+  height: 0;
+  border-top: 5px solid transparent;
+  border-bottom: 5px solid transparent;
+  border-left: 6px solid var(--vscode-descriptionForeground);
+  opacity: 0.85;
+  transform: rotate(0deg);
+  transition: transform 0.15s ease;
+  flex-shrink: 0;
+}
+
+details.stream-activity[open] > .stream-activity-summary .stream-activity-chevron {
+  transform: rotate(90deg);
+}
+
+.stream-activity-hint {
+  margin-left: auto;
+  font-size: 10px;
+  opacity: 0.75;
+  font-weight: 400;
 }
 
 .stream-activity-label {
@@ -611,6 +715,69 @@ function exportSession() {
   font-size: 13px;
 }
 
+/* 超长已完成回复：默认折叠，侧栏先看到标题与后续消息 */
+.assistant-reply-fold {
+  margin: 0 0 4px;
+  border-radius: 6px;
+  border: 1px dashed var(--vscode-panel-border);
+  background: var(--vscode-editor-background);
+  overflow: hidden;
+}
+
+.assistant-reply-fold__summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 8px 10px;
+  font-size: 12px;
+  user-select: none;
+  color: var(--vscode-descriptionForeground);
+}
+
+.assistant-reply-fold__summary::-webkit-details-marker {
+  display: none;
+}
+
+.assistant-reply-fold__chevron {
+  display: inline-block;
+  width: 0;
+  height: 0;
+  border-top: 5px solid transparent;
+  border-bottom: 5px solid transparent;
+  border-left: 6px solid var(--vscode-textLink-foreground);
+  flex-shrink: 0;
+  transition: transform 0.15s ease;
+}
+
+details.assistant-reply-fold[open] > .assistant-reply-fold__summary .assistant-reply-fold__chevron {
+  transform: rotate(90deg);
+}
+
+.assistant-reply-fold__title {
+  font-weight: 600;
+  color: var(--vscode-foreground);
+}
+
+.assistant-reply-fold__meta {
+  font-size: 11px;
+  opacity: 0.9;
+}
+
+.assistant-reply-fold__body {
+  padding: 0 10px 12px;
+  max-height: min(65vh, 520px);
+  overflow: auto;
+  border-top: 1px solid var(--vscode-panel-border);
+  background: var(--vscode-editor-background);
+}
+
+.assistant-reply-fold__body .text-content {
+  padding-top: 10px;
+}
+
 .code-blocks {
   margin-top: 10px;
 }
@@ -656,14 +823,15 @@ function exportSession() {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 12px;
+  padding: 8px 12px;
   color: var(--vscode-descriptionForeground);
-  font-size: 12px;
+  font-size: 11px;
 }
 
 .chat-input-container {
   flex-shrink: 0;
   border-top: 1px solid var(--vscode-panel-border);
-  background: var(--vscode-editor-background);
+  background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  box-shadow: 0 -2px 8px rgba(0, 0, 0, 0.06);
 }
 </style>

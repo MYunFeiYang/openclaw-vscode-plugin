@@ -4,10 +4,10 @@ VSCode 插件：连接远程 OpenClaw 服务，提供 Cursor 风格的 AI 对话
 
 ## 功能
 
-- **右侧主界面 + 左侧活动栏图标**：主 UI 在 **辅助侧栏 / Secondary Side Bar**（`viewsContainers.secondarySidebar`），内含 **「会话」|「聊天」** 两个标签页。因辅助侧栏**不会**出现在左侧活动栏，另在 **活动栏** 增加同名图标容器（`openclawNodeActivity`），树中一项 **「在右侧打开 OpenClaw」** 可聚焦右侧视图。需 **VS Code ≥ 1.93**（或支持该能力的 Cursor 版本）。
+- **右侧主界面 + 左侧活动栏图标**：主 UI 在 **辅助侧栏 / Secondary Side Bar**（`viewsContainers.secondarySidebar`），内含 **「会话」|「聊天」|「设置」** 三个标签页。**设置** 中可改 **Host / Port / Token**，**测试连接**（与「连接」相同 WebSocket 握手，不必先保存）与 **保存到设置**（写入 `openclaw.*` 用户配置）。因辅助侧栏**不会**出现在左侧活动栏，另在 **活动栏** 增加同名图标容器（`openclawNodeActivity`），树中一项 **「在右侧打开 OpenClaw」** 可聚焦右侧视图。需 **VS Code ≥ 1.93**（或支持该能力的 Cursor 版本）。
 - **会话以 OpenClaw Gateway 为准**：列表来自 **`sessions.list`**，消息历史来自 **`chat.history`**（失败时尝试 **`sessions.preview`**）；发消息使用当前会话的 **`sessionKey`** 调用 **`chat.send`**。断开连接后侧栏列表会清空，Gateway 上数据仍在。新建/删除会话分别走 **`sessions.create`** / **`sessions.delete`**。同步后会 **默认选中上次在侧栏选的会话**（全局记住）；若无记录则尽量用 Gateway 返回的当前会话字段，否则用插件历史 **`sessionKey`**，再否则选 **最近更新** 的会话。
 - **实时补全**：基于 WebSocket 的 Inline 代码补全，可配置节流
-- **远程连接**：配置 OpenClaw 的 host/port、API Key、模型参数
+- **连接配置**：默认 **`127.0.0.1:18789`**，并带 **默认 Token**（与仓库 `package.json` 中 `openclaw.apiKey` 一致，可按环境在「设置」或 `settings.json` 覆盖）。亦可改 **设置 → OpenClaw** 中的 `openclaw.host` / `openclaw.port` / `openclaw.apiKey`
 
 ## 技术栈
 
@@ -31,8 +31,10 @@ npm run install:webview
 npm run compile
 npm run build:webview
 
-# 在 VSCode 中按 F5 启动扩展开发主机进行调试
+# 在 VS Code 中按 F5：会先跑默认生成任务（compile + build:webview），再启动扩展开发主机
 ```
+
+**说明**：VS Code **不会**在 F5 时自动编译，除非配置了 `preLaunchTask`。本仓库已在 **`.vscode/launch.json`** 里挂上 **`Prepare Extension (compile + webview)`**（见 **`.vscode/tasks.json`**），每次调试前都会重新编译 TS 并打包 Webview。若只改 `.ts`、想加快迭代，可另开终端跑 **`npm run watch`**，在扩展开发窗口里 **Developer: Reload Window** 即可加载新 `out/`；**改了 Vue/Webview** 仍需再执行 **`npm run build:webview`** 或再 F5（会触发完整 prepare 任务）。
 
 ### 打包为 `.vsix`（安装到正式 VS Code 里测）
 
@@ -46,6 +48,7 @@ npm run pack              # 等价于 vsce 执行一次 vscode:prepublish（comp
 
 说明：
 
+- **`npm run pack`** 会先执行 `scripts/set-pack-version.mjs`，把 `package.json` 的 **`version` 写成当前时间戳**（形如 `0.1.0-20260318153045`，满足 semver），再调用 `vsce package`。打包后若不想提交该版本号，请自行 `git checkout package.json` 或改回。
 - **不要**在 `npm run pack` 前再手动跑一遍 `npm run vscode:prepublish`：`vsce` 自己会执行，跑两次可能清空 `webview-ui/dist` 导致打包报错。
 - 发布到 Marketplace 前建议补 **`LICENSE`** 并从 `pack` 脚本里去掉 `--skip-license`（当前为本地打包方便）。
 - 若尚未配置远程仓库，`package.json` 里也没有 `repository`，`pack` 已带 `--allow-missing-repository --no-rewrite-relative-links`，避免 README 里相对链接触发 vsce 报错。
@@ -59,9 +62,9 @@ npm run pack              # 等价于 vsce 执行一次 vscode:prepublish（comp
 
 | 配置项 | 说明 | 默认值 |
 |--------|------|--------|
-| `openclaw.host` | OpenClaw 服务地址 | `localhost` |
-| `openclaw.port` | 端口 | `8080` |
-| `openclaw.apiKey` | API 密钥（可选） | 空 |
+| `openclaw.host` | OpenClaw Gateway 地址 | `127.0.0.1` |
+| `openclaw.port` | 端口 | `18789` |
+| `openclaw.apiKey` | Gateway Token（与 connect 一致） | 见 `package.json` 默认项（可改） |
 | `openclaw.temperature` | 模型温度 (0–1) | `0.2` |
 | `openclaw.maxContextLength` | 最大上下文长度 | `4096` |
 | `openclaw.enableAutocomplete` | 是否启用实时补全 | `true` |
@@ -109,10 +112,10 @@ npm run pack              # 等价于 vsce 执行一次 vscode:prepublish（comp
 - **`chat.send`**：`sessionKey`、`message`、`idempotencyKey`（与本次 `req` 的 `id` 一致即可）。侧效应方法需 idempotency，与官方一致。
 - **收稿**：优先等待 **`event: "chat"`** 且 **`payload.state === "final"`**，从 `payload.message` 解析正文（并兼容 `agent` / `session.message` 等兜底）。**聊天不经过 HTTP**。
 
-### HTTP（仅探测，非聊天主路径）
+### 设置页「测试连接」（与真实连接同逻辑）
 
-- **`testConnection()`**（如在 OpenClaw 视图「聊天」标签内测试）：`POST /v1/chat/completions`，OpenAI 兼容小请求 + `Authorization: Bearer <token>`。若 **404**，说明未启用 HTTP Chat Completions；**不影响**仅用 WebSocket 的 Connect/聊天。
-- **当前扩展不对用户聊天走 HTTP**；`getConnectionStatus()` 在 HTTP 探测成功时也可能为 true，但发送消息仍要求 WS 已连接。
+- **`probeGatewayWebSocket()`**：另开**临时** WebSocket，走与侧栏「连接」**完全相同**的握手（`connect.challenge` → `connect` → `hello-ok`），成功后立即关闭，**不写入** `this.ws`，不影响已有连接。可用表单里的 Host/Port/Token，**不必先保存**。
+- **`getConnectionStatus()`** 仅反映是否已完成侧栏「连接」（持久 WS + hello-ok 后的会话步骤）；与测试是否通过无关。
 
 ---
 
@@ -131,7 +134,7 @@ npm run pack              # 等价于 vsce 执行一次 vscode:prepublish（comp
 
 #### 1.1 健康检查（连接测试）
 
-- **草稿中的 URL**：`{httpBase}/health` — **当前 Gateway 探测未使用此路径**，请以 `testConnection` 使用的 `/v1/chat/completions` 或 WS 为准。
+- **草稿中的 URL**：`{httpBase}/health` — **当前扩展未用 HTTP 做连接测试**；请以 WebSocket `connect` 握手为准（与 `probeGatewayWebSocket` / 侧栏「连接」一致）。
 
 #### 1.2 对话
 
@@ -197,8 +200,7 @@ OpenClaw 返回 JSON 文本消息，需包含与请求一致的 `requestId`，�
 
 - **Gateway 聊天（`chat.send`）**：默认 **600 秒**（`openclaw.chatResponseTimeoutSeconds`）内若**无任何进行中帧**则报超时；Gateway 在长任务期间应下发进行中 `chat`/`agent` 等事件以便扩展重置计时（详见 [`docs/gateway-api.md`](docs/gateway-api.md)）。
 - **Gateway RPC**：单次 RPC 约 **60 秒** 超时。
-- **HTTP 探测**：`makeHttpRequest` 默认 **5 秒**；**`testConnection()`** 调用时对 `/v1/chat/completions` 使用 **10 秒**。中止时可能提示「OpenClaw 响应超时，请检查服务状态」。
 - **补全请求**：插件侧 500ms 超时，超时后丢弃该次补全，不打断输入。
-- **WebSocket 连接（Connect）**：约 **10 秒** 内未收到 `hello-ok` 则视为连接失败（见 `openclawService` 中 `connectTimeout`）。
+- **WebSocket 连接（Connect）**：侧栏「连接」默认约 **10 秒**内未收到 `hello-ok` 则失败；设置页「测试连接」（`ephemeral`）默认 **15 秒**（见 `openclawService.connect`）。
 
 以上为插件侧行为说明；对接 **官方 Gateway** 时以 [Gateway Protocol](https://docs.openclaw.ai/gateway/protocol) 与仓库 `server-methods-list.ts` 为准。

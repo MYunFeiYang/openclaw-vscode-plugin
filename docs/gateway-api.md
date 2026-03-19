@@ -60,10 +60,10 @@
 
 ---
 
-## HTTP（非聊天主路径）
+## 连接测试（与 `connect` 同路径）
 
-- **`testConnection()`**：`POST /v1/chat/completions`（OpenAI 兼容小请求）用于探测；**404** 仅表示未开 HTTP 补全端点，**不阻止** WebSocket 聊天。
-- 用户聊天 **不** 走 HTTP；需 WebSocket 已连接并成功 `connect`。
+- **`probeGatewayWebSocket()`**：临时 WebSocket，与正式 **`connect()`** 相同的 `connect.challenge` → `connect` → `hello-ok` 握手（`connect({ ephemeral: true, … })`），成功后关连接；**不**走 HTTP。
+- 用户聊天需持久 WebSocket 已连接并成功 `connect`（含 `sessions.create` / `sessions.subscribe` 等后续步骤）。
 
 ## 未使用 / 需注意
 

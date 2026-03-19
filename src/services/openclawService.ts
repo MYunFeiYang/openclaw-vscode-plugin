@@ -82,6 +82,14 @@ export type ChatStreamCallbacks = {
     onActivity?: (ev: ChatStreamActivity) => void;
 };
 
+/** 与 `connect()` 共用握手；`ephemeral` 时不占 `this.ws`，成功后立即关连接（设置页「测试连接」） */
+export type OpenClawConnectOptions = {
+    wsUrl?: string;
+    token?: string;
+    ephemeral?: boolean;
+    timeoutMs?: number;
+};
+
 type PendingChatEntry = {
     resolve: (text: string) => void;
     reject: (err: Error) => void;
@@ -98,11 +106,8 @@ type PendingChatEntry = {
 
 export class OpenClawService {
     private ws: WebSocket | null = null;
-    private httpBaseUrl = '';
     private wsUrl = '';
     private isConnected = false;
-    /** True when HTTP /v1/chat/completions works (e.g. after testConnection or successful chat). Enables chat without WS. */
-    private httpAvailable = false;
     /** Pending chat requests by req id: resolve/reject and optional streaming chunks */
     private pendingChat = new Map<string, PendingChatEntry>();
     /** Generic RPC (sessions.create, etc.) awaiting type "res" */
@@ -123,7 +128,6 @@ export class OpenClawService {
     private updateUrls() {
         const host = this.configManager.get('host');
         const port = this.configManager.get('port');
-        this.httpBaseUrl = `http://${host}:${port}`;
         this.wsUrl = `ws://${host}:${port}`;
     }
 
@@ -332,37 +336,56 @@ export class OpenClawService {
         return s * 1000;
     }
 
-    async connect(): Promise<void> {
-        if (this.ws && this.isConnected) {
+    async connect(options?: OpenClawConnectOptions): Promise<void> {
+        const ephemeral = options?.ephemeral === true;
+        if (!ephemeral && this.ws && this.isConnected) {
             return;
+        }
+
+        const wsUrl = options?.wsUrl ?? this.wsUrl;
+        const tokenRaw = options?.token ?? this.configManager.get('apiKey');
+        const token = tokenRaw != null ? String(tokenRaw) : '';
+        if (!token.trim()) {
+            throw new Error(
+                ephemeral
+                    ? 'Token 不能为空（与侧栏「连接」相同，用于 Gateway connect）'
+                    : 'OpenClaw Gateway token not configured (openclaw.apiKey)'
+            );
         }
 
         // Dynamic import: packaged VSIX may omit or relocate `node_modules`; loading `ws` only here lets
         // `activate()` run so the sidebar tree registers. If `ws` is missing, connect fails with a clear error.
         const { default: WebSocketCtor } = await import('ws');
 
-        return new Promise((resolve, reject) => {
-            const token = this.configManager.get('apiKey');
-            if (!token) {
-                reject(new Error('OpenClaw Gateway token not configured (openclaw.apiKey)'));
-                return;
-            }
+        const timeoutMs = ephemeral ? (options?.timeoutMs ?? 15000) : (options?.timeoutMs ?? 10000);
 
-            const ws = new WebSocketCtor(this.wsUrl);
-            this.ws = ws;
+        return new Promise((resolve, reject) => {
+            const ws = new WebSocketCtor(wsUrl);
+            if (!ephemeral) {
+                this.ws = ws;
+            }
             let resolved = false;
             let connectReqId: string | null = null;
             const connectTimeout = setTimeout(() => {
                 if (resolved) return;
                 resolved = true;
                 ws.close();
-                this.ws = null;
+                if (!ephemeral) {
+                    this.ws = null;
+                    this.isConnected = false;
+                }
                 reject(new Error('Connection timeout (no hello-ok from Gateway)'));
-            }, 10000);
+            }, timeoutMs);
 
             const finishConnectAfterHelloOk = async () => {
                 if (resolved) return;
                 clearTimeout(connectTimeout);
+                if (ephemeral) {
+                    resolved = true;
+                    ws.close();
+                    resolve();
+                    return;
+                }
                 try {
                     await this.ensurePluginSessionKey();
                     await this.subscribeGatewaySessionEvents();
@@ -386,7 +409,14 @@ export class OpenClawService {
                 if (resolved) return;
                 resolved = true;
                 clearTimeout(connectTimeout);
-                this.isConnected = false;
+                if (!ephemeral) {
+                    this.isConnected = false;
+                }
+                try {
+                    ws.close();
+                } catch {
+                    /* noop */
+                }
                 reject(err);
             };
 
@@ -651,8 +681,10 @@ export class OpenClawService {
             });
 
             ws.on('close', () => {
-                this.isConnected = false;
-                this.ws = null;
+                if (!ephemeral) {
+                    this.isConnected = false;
+                    this.ws = null;
+                }
                 if (!resolved) {
                     doReject(new Error('WebSocket closed before hello-ok'));
                 }
@@ -1134,81 +1166,64 @@ export class OpenClawService {
     }
 
     async testConnection(): Promise<boolean> {
+        const r = await this.probeGatewayWebSocket();
+        return r.ok;
+    }
+
+    /**
+     * 与侧栏「连接」相同的 WebSocket 握手（connect.challenge → connect → hello-ok），可传入表单值不必先保存。
+     * 使用独立临时连接，不占 `this.ws`；已连接时不影响当前会话。
+     */
+    async probeGatewayWebSocket(options?: {
+        host?: string;
+        port?: number;
+        apiKey?: string;
+        timeoutMs?: number;
+    }): Promise<{ ok: boolean; message: string }> {
+        const host = String(options?.host ?? this.configManager.get('host') ?? '').trim();
+        const port = Number(options?.port ?? this.configManager.get('port'));
+        const timeoutMs = options?.timeoutMs ?? 15000;
+        if (!host) {
+            return { ok: false, message: 'Host 不能为空' };
+        }
+        if (!Number.isFinite(port) || port < 1 || port > 65535) {
+            return { ok: false, message: 'Port 无效（应为 1–65535）' };
+        }
+        const wsUrl = `ws://${host}:${port}`;
+        const useExplicitKey = options && 'apiKey' in options;
+        const token = useExplicitKey ? String(options!.apiKey ?? '') : String(this.configManager.get('apiKey') ?? '');
+        if (!token.trim()) {
+            return { ok: false, message: 'Token 不能为空（与 Gateway connect 一致）' };
+        }
         try {
-            const body = {
-                model: 'openclaw:main',
-                messages: [{ role: 'user', content: 'ping' }],
-                max_tokens: 10
+            await this.connect({
+                wsUrl,
+                token,
+                ephemeral: true,
+                timeoutMs
+            });
+            return {
+                ok: true,
+                message: 'WebSocket 握手成功（与侧栏「连接」相同：challenge → connect → hello-ok）。可再点「保存」写入设置。'
             };
-            await this.makeHttpRequest('/v1/chat/completions', 'POST', body, 10000);
-            this.httpAvailable = true;
-            return true;
-        } catch (error: any) {
-            const msg = error?.message || String(error);
-            if (msg.includes('404')) {
-                console.warn('Connection test: /v1/chat/completions not found (404). Enable gateway.http.endpoints.chatCompletions for HTTP chat, or use Connect for WebSocket.');
-            } else {
-                console.error('Connection test failed:', error);
-            }
-            this.httpAvailable = false;
-            return false;
+        } catch (error: unknown) {
+            const msg = error instanceof Error ? error.message : String(error);
+            return { ok: false, message: msg };
         }
     }
 
-    private async makeHttpRequest(endpoint: string, method: string, body?: any, timeoutMs = 5000): Promise<any> {
-        const url = `${this.httpBaseUrl}${endpoint}`;
-        const headers: Record<string, string> = {
-            'Content-Type': 'application/json'
-        };
-
-        const apiKey = this.configManager.get('apiKey');
-        if (apiKey) {
-            headers['Authorization'] = `Bearer ${apiKey}`;
+    /** 将连接参数写入用户设置并刷新内部 URL（已连接时请自行断开再连） */
+    async saveConnectionConfig(host: string, port: number, apiKey: string): Promise<void> {
+        const h = host.trim();
+        if (!h) {
+            throw new Error('Host 不能为空');
         }
-
-        const ctrl = new AbortController();
-        const id = setTimeout(() => ctrl.abort(), timeoutMs);
-
-        const options: RequestInit = {
-            method,
-            headers,
-            signal: ctrl.signal
-        };
-
-        if (body) {
-            options.body = JSON.stringify(body);
+        if (!Number.isFinite(port) || port < 1 || port > 65535) {
+            throw new Error('Port 无效');
         }
-
-        try {
-            const response = await fetch(url, options);
-            clearTimeout(id);
-            const contentType = response.headers.get('content-type') || '';
-            const bodyText = await response.text();
-            if (!response.ok) {
-                let detail = response.statusText;
-                try {
-                    if (contentType.includes('application/json') && bodyText) {
-                        const j = JSON.parse(bodyText);
-                        detail = j.error?.message || j.message || j.error || detail;
-                    } else if (bodyText) {
-                        detail = bodyText.slice(0, 200);
-                    }
-                } catch (_) {}
-                throw new Error(`HTTP ${response.status}: ${detail}`);
-            }
-            if (!bodyText) return {};
-            try {
-                return JSON.parse(bodyText);
-            } catch {
-                throw new Error('Invalid JSON response from OpenClaw');
-            }
-        } catch (e: any) {
-            clearTimeout(id);
-            if (e?.name === 'AbortError') {
-                throw new Error('OpenClaw 响应超时，请检查服务状态');
-            }
-            throw e;
-        }
+        await this.configManager.set('host', h);
+        await this.configManager.set('port', port);
+        await this.configManager.set('apiKey', apiKey);
     }
 
     private handleWebSocketMessage(data: string): void {
@@ -1233,12 +1248,7 @@ export class OpenClawService {
     }
 
     getConnectionStatus(): boolean {
-        return this.isConnected || this.httpAvailable;
-    }
-
-    /** Mark HTTP as available (e.g. after a successful chat). Used so chat works even when WS handshake is not done. */
-    setHttpAvailable(available: boolean): void {
-        this.httpAvailable = available;
+        return this.isConnected;
     }
 
     getConfig(): { host: string; port: number; apiKey: string } {

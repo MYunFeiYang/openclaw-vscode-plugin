@@ -1,84 +1,200 @@
 <template>
   <div class="settings-panel">
-    <h3>OpenClaw 连接设置</h3>
+    <h3 class="settings-title">连接与测试</h3>
+    <p class="settings-lead">
+      默认指向本机 Gateway（<code>127.0.0.1:18789</code>）。修改后可先<strong>测试</strong>再<strong>保存</strong>；保存写入 VS Code
+      用户设置。已连接时请先<strong>断开</strong>再<strong>连接</strong>。
+    </p>
     <el-form label-position="top" class="settings-form">
       <el-form-item label="Host">
-        <el-input v-model="config.host" placeholder="200.200.15.19" />
+        <el-input v-model="config.host" placeholder="127.0.0.1 或 localhost" clearable />
       </el-form-item>
       <el-form-item label="Port">
-        <el-input-number v-model="config.port" :min="1" :max="65535" />
+        <el-input-number v-model="config.port" :min="1" :max="65535" :controls="true" class="port-input" />
       </el-form-item>
-      <el-form-item label="Token">
-        <el-input v-model="config.apiKey" type="password" show-password placeholder="Gateway token" />
+      <el-form-item label="Token（与 Gateway connect 一致）">
+        <el-input v-model="config.apiKey" type="password" show-password placeholder="与设置中 openclaw.apiKey 一致，可在此修改后保存" clearable />
       </el-form-item>
-      <el-form-item>
-        <el-button type="primary" :loading="testing" @click="testConnection">
-          {{ testing ? '测试中...' : '测试连接' }}
+      <el-form-item class="settings-actions">
+        <el-button type="primary" :loading="testing" @click="runTest">
+          {{ testing ? '测试中…' : '测试连接' }}
         </el-button>
-        <span v-if="testResult !== null" :class="['test-result', testResult ? 'success' : 'fail']">
-          {{ testResult ? '连接成功' : '连接失败' }}
-        </span>
+        <el-button type="success" plain :loading="saving" @click="runSave">
+          {{ saving ? '保存中…' : '保存到设置' }}
+        </el-button>
       </el-form-item>
+      <el-alert
+        v-if="testDetail"
+        :title="lastTestOk ? '探测结果' : '探测失败'"
+        :type="lastTestOk ? 'success' : 'error'"
+        :closable="true"
+        @close="testDetail = null"
+        class="test-alert"
+      >
+        <p class="test-alert-body">{{ testDetail }}</p>
+      </el-alert>
     </el-form>
-    <p class="hint">配置保存到 VSCode 设置。修改后请重新连接。</p>
+    <p class="hint">
+      「测试连接」与侧栏「连接」走<strong>同一套</strong> WebSocket 握手（challenge → connect → hello-ok），使用当前输入框中的地址与
+      Token，不占已有连接。
+    </p>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onMounted } from 'vue'
-import { sendMessage, onMessage } from '../utils/vscode'
+import { ref, reactive, onMounted, onUnmounted } from 'vue'
+import { sendMessage } from '../utils/vscode'
+import type { VSCodeMessage } from '../types'
+import { ElMessage } from '../utils/el-message-dismiss'
 
 const testing = ref(false)
-const testResult = ref<boolean | null>(null)
+const saving = ref(false)
+const testDetail = ref<string | null>(null)
+const lastTestOk = ref(false)
 
 const config = reactive({
-  host: '200.200.15.19',
+  host: '127.0.0.1',
   port: 18789,
   apiKey: ''
 })
 
+function onVsMessage(event: MessageEvent) {
+  const msg = event.data as VSCodeMessage
+  if (!msg || typeof msg !== 'object') return
+
+  if (msg.type === 'config') {
+    if (typeof msg.host === 'string' && msg.host) config.host = msg.host
+    if (msg.port != null && !Number.isNaN(Number(msg.port))) config.port = Number(msg.port)
+    if (typeof msg.apiKey === 'string') config.apiKey = msg.apiKey
+    return
+  }
+
+  if (msg.type === 'connectionTest') {
+    testing.value = false
+    lastTestOk.value = msg.success === true
+    const text =
+      typeof msg.message === 'string' && msg.message
+        ? msg.message
+        : msg.success
+          ? '成功'
+          : '失败'
+    testDetail.value = text
+    ElMessage({
+      message: text.length > 120 ? text.slice(0, 120) + '…' : text,
+      type: msg.success ? 'success' : 'error',
+      duration: 5000
+    })
+    return
+  }
+
+  if (msg.type === 'configSaveResult') {
+    saving.value = false
+    ElMessage({
+      message: typeof msg.message === 'string' ? msg.message : msg.success ? '已保存' : '保存失败',
+      type: msg.success ? 'success' : 'error'
+    })
+  }
+}
+
 onMounted(() => {
+  window.addEventListener('message', onVsMessage)
   sendMessage('getConfig')
-  onMessage((msg) => {
-    if (msg.type === 'config') {
-      if (msg.host) config.host = msg.host
-      if (msg.port != null) config.port = msg.port
-      if (msg.apiKey != null) config.apiKey = msg.apiKey
-    }
-    if (msg.type === 'connectionTest') {
-      testing.value = false
-      testResult.value = msg.success === true
-    }
-  })
 })
 
-function testConnection() {
+onUnmounted(() => {
+  window.removeEventListener('message', onVsMessage)
+})
+
+function runTest() {
   testing.value = true
-  testResult.value = null
-  sendMessage('testConnection')
+  testDetail.value = null
+  sendMessage('testConnection', {
+    host: config.host.trim(),
+    port: config.port,
+    apiKey: config.apiKey
+  })
+}
+
+function runSave() {
+  saving.value = true
+  sendMessage('saveOpenclawConfig', {
+    host: config.host.trim(),
+    port: config.port,
+    apiKey: config.apiKey
+  })
 }
 </script>
 
 <style scoped>
 .settings-panel {
-  padding: 20px;
+  padding: 12px 14px 20px;
   color: var(--vscode-editor-foreground);
+  overflow: auto;
+  max-height: 100%;
+  box-sizing: border-box;
 }
-.settings-panel h3 {
-  margin-top: 0;
+
+.settings-title {
+  margin: 0 0 8px;
+  font-size: 15px;
+  font-weight: 600;
 }
-.settings-form {
-  max-width: 400px;
-}
-.test-result {
-  margin-left: 12px;
-  font-size: 13px;
-}
-.test-result.success { color: var(--vscode-testing-iconPassed); }
-.test-result.fail { color: var(--vscode-errorForeground); }
-.hint {
+
+.settings-lead {
+  margin: 0 0 16px;
   font-size: 12px;
+  line-height: 1.55;
+  color: var(--vscode-descriptionForeground);
+}
+
+.settings-lead code {
+  font-size: 11px;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: var(--vscode-textCodeBlock-background, rgba(127, 127, 127, 0.12));
+}
+
+.settings-form {
+  max-width: 440px;
+}
+
+.port-input {
+  width: 100%;
+}
+
+.port-input :deep(.el-input__wrapper) {
+  width: 100%;
+}
+
+.settings-actions {
+  margin-bottom: 8px;
+}
+
+.settings-actions :deep(.el-button) {
+  margin-right: 8px;
+}
+
+.test-alert {
+  margin-top: 4px;
+}
+
+.test-alert-body {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.hint {
+  font-size: 11px;
+  line-height: 1.5;
   color: var(--vscode-descriptionForeground);
   margin-top: 16px;
+  max-width: 440px;
+}
+
+.hint code {
+  font-size: 10px;
 }
 </style>

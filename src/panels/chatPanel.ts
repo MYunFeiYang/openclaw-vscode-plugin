@@ -8,7 +8,7 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
     private _view?: vscode.WebviewView;
     private readonly disposables: vscode.Disposable[] = [];
     /** If UI requests a tab before the webview has resolved, apply on first resolve. */
-    private pendingTab?: 'sessions' | 'chat';
+    private pendingTab?: 'sessions' | 'chat' | 'settings';
 
     constructor(
         private readonly extensionUri: vscode.Uri,
@@ -53,14 +53,14 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
                     case 'getWorkspaceFiles':
                         await this.handleGetWorkspaceFiles();
                         break;
-                    case 'getSelectedCode':
-                        await this.handleGetSelectedCode();
-                        break;
                     case 'applyCode':
                         await this.handleApplyCode(message.code, message.filePath);
                         break;
                     case 'testConnection':
-                        await this.handleTestConnection();
+                        await this.handleTestConnection(message as Record<string, unknown>);
+                        break;
+                    case 'saveOpenclawConfig':
+                        await this.handleSaveOpenclawConfig(message as Record<string, unknown>);
                         break;
                     case 'getConfig':
                         await this.handleGetConfig();
@@ -115,6 +115,15 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
             this.post({ type: 'selectTab', tab: 'chat' });
         } else {
             this.pendingTab = 'chat';
+        }
+    }
+
+    /** 侧栏「设置」标签 */
+    focusSettingsTab(): void {
+        if (this._view) {
+            this.post({ type: 'selectTab', tab: 'settings' });
+        } else {
+            this.pendingTab = 'settings';
         }
     }
 
@@ -196,17 +205,6 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
         }
     }
 
-    private async handleGetSelectedCode() {
-        const editor = vscode.window.activeTextEditor;
-        if (editor) {
-            this.post({
-                type: 'selectedCode',
-                code: editor.document.getText(editor.selection),
-                filePath: editor.document.fileName
-            });
-        }
-    }
-
     private async handleApplyCode(code: string, filePath?: string) {
         try {
             if (filePath) {
@@ -242,19 +240,63 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
         }
     }
 
-    private async handleTestConnection() {
+    private async handleTestConnection(message?: Record<string, unknown>) {
         try {
-            const isConnected = await this.openClawService.testConnection();
+            const m = message ?? {};
+            const hasOverride =
+                typeof m.host === 'string' ||
+                m.port != null ||
+                typeof m.apiKey === 'string';
+            const r = await this.openClawService.probeGatewayWebSocket(
+                hasOverride
+                    ? {
+                          host: typeof m.host === 'string' ? m.host : undefined,
+                          port:
+                              typeof m.port === 'number'
+                                  ? m.port
+                                  : typeof m.port === 'string'
+                                    ? parseInt(String(m.port), 10)
+                                    : undefined,
+                          ...(typeof m.apiKey === 'string' ? { apiKey: m.apiKey } : {})
+                      }
+                    : undefined
+            );
             this.post({
                 type: 'connectionTest',
-                success: isConnected,
-                message: isConnected ? 'Connection successful!' : 'Connection failed'
+                success: r.ok,
+                message: r.message
             });
         } catch (error) {
             this.post({
                 type: 'connectionTest',
                 success: false,
                 message: error instanceof Error ? error.message : 'Connection test failed'
+            });
+        }
+    }
+
+    private async handleSaveOpenclawConfig(message: Record<string, unknown>) {
+        try {
+            const host = typeof message.host === 'string' ? message.host : '';
+            const portRaw = message.port;
+            const port =
+                typeof portRaw === 'number'
+                    ? portRaw
+                    : typeof portRaw === 'string'
+                      ? parseInt(portRaw, 10)
+                      : NaN;
+            const apiKey = typeof message.apiKey === 'string' ? message.apiKey : '';
+            await this.openClawService.saveConnectionConfig(host, port, apiKey);
+            this.post({
+                type: 'configSaveResult',
+                success: true,
+                message: '已写入用户设置。若当前已连接 Gateway，请先「断开」再「连接」以使用新地址。'
+            });
+        } catch (e) {
+            this.post({
+                type: 'configSaveResult',
+                success: false,
+                message: e instanceof Error ? e.message : String(e)
             });
         }
     }
@@ -409,10 +451,12 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
 
     /** Called from extension after Connect so UI can refresh session list. */
     notifyGatewayConnected(): void {
+        void vscode.commands.executeCommand('setContext', 'openclaw.gatewayConnected', true);
         void this.handleSyncGatewaySessions();
     }
 
     notifyGatewayDisconnected(): void {
+        void vscode.commands.executeCommand('setContext', 'openclaw.gatewayConnected', false);
         this.post({ type: 'gatewayDisconnected' });
     }
 

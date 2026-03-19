@@ -26,6 +26,7 @@
     "onCommand:openclawNode.statusBarClick",
     "onCommand:openclawNode.toggleAutocomplete",
     "onCommand:openclawNode.newChatSession",
+    "onCommand:openclawNode.openSettings",
     "onView:openclawNode.main",
     "onView:openclawNode.activityLauncher"
   ],
@@ -34,27 +35,50 @@
     "commands": [
       {
         "command": "openclawNode.connect",
-        "title": "Connect to OpenClaw"
+        "title": "连接 Gateway",
+        "category": "OpenClaw",
+        "shortTitle": "连接",
+        "icon": "$(debug-start)"
       },
       {
         "command": "openclawNode.disconnect",
-        "title": "Disconnect from OpenClaw"
+        "title": "断开 Gateway",
+        "category": "OpenClaw",
+        "shortTitle": "断开",
+        "icon": "$(debug-stop)"
       },
       {
         "command": "openclawNode.showChat",
-        "title": "OpenClaw: Focus Chat (Right Sidebar)"
+        "title": "聚焦侧栏聊天",
+        "category": "OpenClaw",
+        "shortTitle": "聚焦",
+        "icon": "$(layout-sidebar-right)"
       },
       {
         "command": "openclawNode.toggleAutocomplete",
-        "title": "Toggle Autocomplete"
+        "title": "切换自动补全",
+        "category": "OpenClaw",
+        "icon": "$(edit)"
       },
       {
         "command": "openclawNode.statusBarClick",
-        "title": "OpenClaw"
+        "title": "OpenClaw 快捷操作",
+        "category": "OpenClaw",
+        "icon": "$(link)"
       },
       {
         "command": "openclawNode.newChatSession",
-        "title": "OpenClaw: New Chat Session (Gateway)"
+        "title": "新建 Gateway 会话",
+        "category": "OpenClaw",
+        "shortTitle": "新会话",
+        "icon": "$(add)"
+      },
+      {
+        "command": "openclawNode.openSettings",
+        "title": "连接与设置",
+        "category": "OpenClaw",
+        "shortTitle": "设置",
+        "icon": "$(settings-gear)"
       }
     ],
     "viewsContainers": {
@@ -93,23 +117,28 @@
       "view/title": [
         {
           "command": "openclawNode.connect",
-          "when": "view == openclawNode.main",
-          "group": "navigation"
+          "when": "view == openclawNode.main && !openclaw.gatewayConnected",
+          "group": "navigation@1"
         },
         {
           "command": "openclawNode.disconnect",
-          "when": "view == openclawNode.main",
-          "group": "navigation"
-        },
-        {
-          "command": "openclawNode.showChat",
-          "when": "view == openclawNode.main",
-          "group": "navigation"
+          "when": "view == openclawNode.main && openclaw.gatewayConnected",
+          "group": "navigation@1"
         },
         {
           "command": "openclawNode.newChatSession",
           "when": "view == openclawNode.main",
-          "group": "navigation"
+          "group": "navigation@2"
+        },
+        {
+          "command": "openclawNode.showChat",
+          "when": "view == openclawNode.main",
+          "group": "navigation@3"
+        },
+        {
+          "command": "openclawNode.openSettings",
+          "when": "view == openclawNode.main",
+          "group": "navigation@4"
         }
       ]
     },
@@ -118,18 +147,18 @@
       "properties": {
         "openclaw.host": {
           "type": "string",
-          "default": "200.200.15.19",
-          "description": "OpenClaw Gateway host"
+          "default": "127.0.0.1",
+          "description": "OpenClaw Gateway 地址（本地默认可用 127.0.0.1 或 localhost）"
         },
         "openclaw.port": {
           "type": "number",
           "default": 18789,
-          "description": "OpenClaw Gateway port"
+          "description": "OpenClaw Gateway 端口"
         },
         "openclaw.apiKey": {
           "type": "string",
           "default": "c5ade0dfe235f65bd6388f6c9378cb6abc104a4f534c21a5",
-          "description": "OpenClaw Gateway token (auth)"
+          "description": "Gateway 鉴权 Token（与 connect 时 auth.token 一致；侧栏「设置」可改并保存）"
         },
         "openclaw.temperature": {
           "type": "number",
@@ -172,7 +201,7 @@
     "test": "node ./out/test/runTest.js",
     "build:webview": "cd webview-ui && npm run build",
     "install:webview": "cd webview-ui && npm install",
-    "pack": "vsce package --allow-missing-repository --no-rewrite-relative-links --skip-license"
+    "pack": "node scripts/set-pack-version.mjs && vsce package --allow-missing-repository --no-rewrite-relative-links --skip-license"
   },
   "devDependencies": {
     "@vscode/vsce": "^3.2.0",

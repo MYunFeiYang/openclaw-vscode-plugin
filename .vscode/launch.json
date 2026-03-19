@@ -5,6 +5,7 @@
       "name": "Launch Extension",
       "type": "extensionHost",
       "request": "launch",
+      "preLaunchTask": "Prepare Extension (compile + webview)",
       "args": [
         "--extensionDevelopmentPath=${workspaceFolder}"
       ],
