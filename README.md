@@ -13,6 +13,12 @@ VSCode 插件：连接远程 OpenClaw 服务，提供 Cursor 风格的 AI 对话
 - **插件**：TypeScript、VSCode Extension API
 - **前端**：Vue 3（Composition API）、Element Plus、Vite、Pinia
 
+## 作为独立项目
+
+本目录是 **独立的 Git 仓库**（仅跟踪插件代码）。请用 Cursor / VS Code **直接打开本文件夹**，或双击 / 打开仓库内的 **`openclaw-plugin.code-workspace`**，这样源代码管理里只会出现本插件的提交。
+
+若你本地仍把插件放在更大的 `workspace` 目录下使用，上一级可能还有 **`OpenClaw-Plugin.code-workspace`**（仅包含 `openclaw-vscode-plugin` 子文件夹），用它可以避免把外层无关文件当成同一 Git 项目。
+
 ## 安装与运行
 
 ```bash
