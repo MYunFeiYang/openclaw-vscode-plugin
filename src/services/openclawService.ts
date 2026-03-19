@@ -1,12 +1,17 @@
 import * as crypto from 'crypto';
-import WebSocket from 'ws';
+import type WebSocket from 'ws';
 import { ConfigManager } from '../utils/configManager';
+
+/** Same as `WebSocket.OPEN` from `ws` — use constant so we do not `require('ws')` at extension load time. */
+const WS_OPEN = 1;
 
 export interface ChatRequest {
     prompt: string;
     context: {
         selectedCode: string;
         filePath: string;
+        /** Absolute path of `vscode.workspace.workspaceFolders[0]` when a folder is open; unset if no workspace folder. */
+        workspaceRoot?: string;
         workspaceFiles: string[];
         sessionHistory: Array<{role: 'user' | 'assistant', content: string}>;
     };
@@ -47,6 +52,8 @@ type PendingChatEntry = {
     resolve: (text: string) => void;
     reject: (err: Error) => void;
     chunks: string[];
+    /** Reset idle timeout when Gateway sends streaming / in-progress frames */
+    bumpChatTimeout?: () => void;
 };
 
 export class OpenClawService {
@@ -122,10 +129,31 @@ export class OpenClawService {
         }
     }
 
+    /** Match a chat/agent event payload to the pending chat entry (by runId or single pending). */
+    private findPendingForChatPayload(payload: Record<string, unknown> | undefined): PendingChatEntry | undefined {
+        if (!payload || this.pendingChat.size === 0) return undefined;
+        const runId = payload.runId;
+        let pending = runId != null ? this.pendingChat.get(String(runId)) : undefined;
+        if (!pending && this.pendingChat.size === 1) {
+            pending = this.pendingChat.entries().next().value?.[1];
+        }
+        return pending;
+    }
+
+    private getChatResponseTimeoutMs(): number {
+        const sec = this.configManager.get('chatResponseTimeoutSeconds');
+        const s = typeof sec === 'number' && sec >= 60 ? sec : 600;
+        return s * 1000;
+    }
+
     async connect(): Promise<void> {
         if (this.ws && this.isConnected) {
             return;
         }
+
+        // Dynamic import: packaged VSIX may omit or relocate `node_modules`; loading `ws` only here lets
+        // `activate()` run so the sidebar tree registers. If `ws` is missing, connect fails with a clear error.
+        const { default: WebSocketCtor } = await import('ws');
 
         return new Promise((resolve, reject) => {
             const token = this.configManager.get('apiKey');
@@ -134,7 +162,7 @@ export class OpenClawService {
                 return;
             }
 
-            const ws = new WebSocket(this.wsUrl);
+            const ws = new WebSocketCtor(this.wsUrl);
             this.ws = ws;
             let resolved = false;
             let connectReqId: string | null = null;
@@ -255,6 +283,7 @@ export class OpenClawService {
                                 const inProgress = ['started', 'pending', 'running', 'streaming', 'queued', 'processing'].includes(st);
                                 if (inProgress) {
                                     this.aliasPendingChatKeys(pending, pl.runId, pl.jobId, pl.id);
+                                    pending.bumpChatTimeout?.();
                                     return;
                                 }
                                 const nested = pl.message ?? pl.text ?? pl.content ?? pl.response ?? null;
@@ -266,11 +295,23 @@ export class OpenClawService {
                                 // Ack-style ok with no body yet — keep waiting (avoid resolve('') so UI stays correct)
                                 if (pl.runId != null || pl.jobId != null || Object.keys(pl).length === 0) {
                                     this.aliasPendingChatKeys(pending, pl.runId, pl.jobId, pl.id);
+                                    pending.bumpChatTimeout?.();
                                     return;
                                 }
                                 this.resolvePendingChatEntry(pending, '');
                                 return;
                             }
+                        }
+                    }
+                    if (this.pendingChat.size > 0 && msg.type === 'event' && (msg.event === 'chat' || msg.event === 'agent')) {
+                        const p = msg.payload as Record<string, unknown> | undefined;
+                        const pending = this.findPendingForChatPayload(p);
+                        const stRaw = p?.state;
+                        const st = typeof stRaw === 'string' ? stRaw.toLowerCase() : '';
+                        const isErr = st === 'error' || st === 'failed';
+                        const isTerm = this.isTerminalChatState(stRaw);
+                        if (pending?.bumpChatTimeout && !isTerm && !isErr) {
+                            pending.bumpChatTimeout();
                         }
                     }
                     if (this.pendingChat.size > 0 && msg.type === 'event' && (msg.event === 'chat' || msg.event === 'agent' || msg.event === 'session.message')) {
@@ -297,6 +338,7 @@ export class OpenClawService {
                     // session.message: some gateways send reply as this event (assistant turn)
                     if (msg.type === 'event' && msg.event === 'session.message' && msg.payload && this.pendingChat.size >= 1) {
                         const p = msg.payload as Record<string, unknown>;
+                        this.findPendingForChatPayload(p)?.bumpChatTimeout?.();
                         const role = typeof p.role === 'string' ? p.role.toLowerCase() : '';
                         if (!role || role === 'assistant' || role === 'agent') {
                             let pending: PendingChatEntry | undefined;
@@ -411,11 +453,14 @@ export class OpenClawService {
     async sendChatRequest(request: ChatRequest): Promise<ChatResponse> {
         const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [];
         const ctx = request.context;
-        if (ctx.filePath || ctx.selectedCode) {
+        if (ctx.filePath || ctx.selectedCode || ctx.workspaceRoot || (ctx.workspaceFiles?.length ?? 0) > 0) {
             let systemContent = '';
+            if (ctx.workspaceRoot) {
+                systemContent += `Context workspace root (treat "this project" as this folder): ${ctx.workspaceRoot}\n`;
+            }
             if (ctx.filePath) systemContent += `Current file: ${ctx.filePath}\n`;
             if (ctx.selectedCode) systemContent += `Selected code:\n\`\`\`\n${ctx.selectedCode.slice(0, 2000)}\n\`\`\`\n`;
-            if (ctx.workspaceFiles?.length) systemContent += `Workspace files (sample): ${ctx.workspaceFiles.slice(0, 20).join(', ')}\n`;
+            if (ctx.workspaceFiles?.length) systemContent += `Workspace files (sample under that root): ${ctx.workspaceFiles.slice(0, 20).join(', ')}\n`;
             if (systemContent) messages.push({ role: 'system', content: systemContent });
         }
         for (const m of ctx.sessionHistory || []) {
@@ -478,7 +523,7 @@ export class OpenClawService {
 
     private sendGatewayRpc(method: string, params: Record<string, unknown>): Promise<unknown> {
         const sock = this.ws;
-        if (!sock || sock.readyState !== WebSocket.OPEN) {
+        if (!sock || sock.readyState !== WS_OPEN) {
             return Promise.reject(new Error('WebSocket not open'));
         }
         const id = `rpc-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
@@ -497,23 +542,40 @@ export class OpenClawService {
         const sessionKey = await this.ensurePluginSessionKey();
         return new Promise((resolve, reject) => {
             const reqId = `chat-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
-            let chatTimeoutId!: ReturnType<typeof setTimeout>;
+            let chatTimeoutId: ReturnType<typeof setTimeout> | undefined;
+            const clearChatTimeout = () => {
+                if (chatTimeoutId !== undefined) {
+                    clearTimeout(chatTimeoutId);
+                    chatTimeoutId = undefined;
+                }
+            };
             const entry: PendingChatEntry = {
                 resolve: (text: string) => {
-                    clearTimeout(chatTimeoutId);
+                    clearChatTimeout();
                     resolve(text);
                 },
                 reject: (err: Error) => {
-                    clearTimeout(chatTimeoutId);
+                    clearChatTimeout();
                     reject(err);
                 },
                 chunks: []
             };
-            chatTimeoutId = setTimeout(() => {
-                if (this.pendingChatHasEntry(entry)) {
-                    this.rejectPendingChatEntry(entry, new Error('OpenClaw 响应超时'));
-                }
-            }, 60000);
+            const armChatTimeout = () => {
+                clearChatTimeout();
+                const ms = this.getChatResponseTimeoutMs();
+                chatTimeoutId = setTimeout(() => {
+                    if (this.pendingChatHasEntry(entry)) {
+                        this.rejectPendingChatEntry(
+                            entry,
+                            new Error(
+                                `OpenClaw 响应超时（${Math.round(ms / 1000)}s 内未收到终态回复）。Gateway 若仍在执行，可在设置中增大 openclaw.chatResponseTimeoutSeconds。`
+                            )
+                        );
+                    }
+                }, ms);
+            };
+            entry.bumpChatTimeout = armChatTimeout;
+            armChatTimeout();
             this.pendingChat.set(reqId, entry);
 
             const userContent = messages.filter(m => m.role === 'user').map(m => m.content).join('\n');

@@ -33,6 +33,23 @@ npm run build:webview
 # 在 VSCode 中按 F5 启动扩展开发主机进行调试
 ```
 
+### 打包为 `.vsix`（安装到正式 VS Code 里测）
+
+```bash
+npm install
+npm run install:webview   # 首次或 clone 后需要；构建 Webview 依赖此目录
+npm run pack              # 等价于 vsce 执行一次 vscode:prepublish（compile + build:webview）后打 VSIX
+```
+
+生成 **`openclaw-vscode-<version>.vsix`**（仓库根目录）。在 VS Code：**扩展** → 右上角 `⋯` → **从 VSIX 安装…**，选该文件后**重载窗口**。
+
+说明：
+
+- **不要**在 `npm run pack` 前再手动跑一遍 `npm run vscode:prepublish`：`vsce` 自己会执行，跑两次可能清空 `webview-ui/dist` 导致打包报错。
+- 发布到 Marketplace 前建议补 **`LICENSE`** 并从 `pack` 脚本里去掉 `--skip-license`（当前为本地打包方便）。
+- 若尚未配置远程仓库，`package.json` 里也没有 `repository`，`pack` 已带 `--allow-missing-repository --no-rewrite-relative-links`，避免 README 里相对链接触发 vsce 报错。
+- **F5 调试正常、安装 VSIX 后侧边栏报 “no data provider”**：多半是打包结果里缺运行时依赖 `ws`，扩展在加载阶段就失败了。源码已改为**仅在 Connect 时**再加载 `ws`，保证 `activate` 能跑完、侧边栏能注册；同时 **`.vscodeignore` 不要在扩展根目录写 `node_modules/**`**，否则 vsce 打好的包会丢 `node_modules/ws`。可用 `unzip -l *.vsix | grep node_modules/ws` 自检。
+
 **若出现 `command '...' already exists`**：通常是两个扩展注册了同一命令 ID。本仓库已使用 **`openclawNode.*`** 命令与 **`openclawNode.sidebar`** 视图，避免与仍使用 `openclaw.*` 的旧版/其他 OpenClaw 扩展冲突。若仍报错，在扩展视图里**禁用**重复安装的同类扩展后重载窗口。
 
 ## 配置
@@ -48,6 +65,7 @@ npm run build:webview
 | `openclaw.maxContextLength` | 最大上下文长度 | `4096` |
 | `openclaw.enableAutocomplete` | 是否启用实时补全 | `true` |
 | `openclaw.autocompleteDelay` | 补全请求节流（毫秒） | `300` |
+| `openclaw.chatResponseTimeoutSeconds` | `chat.send` 空闲超时（秒）；收到进行中 `chat`/`agent`/`session.message` 时会重置计时 | `600` |
 
 ---
 
@@ -175,7 +193,7 @@ OpenClaw 返回 JSON 文本消息，需包含与请求一致的 `requestId`，�
 
 ### 3. 超时与错误
 
-- **Gateway 聊天（`chat.send`）**：插件侧约 **60 秒** 未收到终态回复则提示「OpenClaw 响应超时」。
+- **Gateway 聊天（`chat.send`）**：默认 **600 秒**（`openclaw.chatResponseTimeoutSeconds`）内若**无任何进行中帧**则报超时；Gateway 在长任务期间应下发进行中 `chat`/`agent` 等事件以便扩展重置计时（详见 [`docs/gateway-api.md`](docs/gateway-api.md)）。
 - **Gateway RPC**：单次 RPC 约 **60 秒** 超时。
 - **HTTP 探测**：`makeHttpRequest` 默认 **5 秒**；**`testConnection()`** 调用时对 `/v1/chat/completions` 使用 **10 秒**。中止时可能提示「OpenClaw 响应超时，请检查服务状态」。
 - **补全请求**：插件侧 500ms 超时，超时后丢弃该次补全，不打断输入。

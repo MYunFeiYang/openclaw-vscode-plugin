@@ -8,6 +8,8 @@ export interface OpenClawConfig {
     maxContextLength: number;
     enableAutocomplete: boolean;
     autocompleteDelay: number;
+    /** Max seconds to wait for chat.send final reply; refreshed while Gateway sends in-progress chat events. */
+    chatResponseTimeoutSeconds: number;
 }
 
 export class ConfigManager {

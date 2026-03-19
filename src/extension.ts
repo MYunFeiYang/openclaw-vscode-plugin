@@ -26,6 +26,12 @@ class OpenClawTreeProvider implements vscode.TreeDataProvider<vscode.TreeItem> {
 export function activate(context: vscode.ExtensionContext) {
     console.log('OpenClaw VSCode extension is now active!');
 
+    // Register sidebar tree first. If anything below throws, the view still has a data provider
+    // (avoids "There is no data provider registered that can provide view data").
+    const openClawTreeProvider = new OpenClawTreeProvider();
+    const treeView = vscode.window.createTreeView('openclawNode.sidebar', { treeDataProvider: openClawTreeProvider });
+    context.subscriptions.push(treeView);
+
     const configManager = new ConfigManager(context);
     const openClawService = new OpenClawService(configManager);
     const autocompleteProvider = new AutocompleteProvider(openClawService);
@@ -36,7 +42,7 @@ export function activate(context: vscode.ExtensionContext) {
         autocompleteProvider
     );
 
-    // Register commands first (so they exist before any UI references them)
+    // Register commands (after tree view; tree items reference these command ids)
     const connectCommand = vscode.commands.registerCommand('openclawNode.connect', async () => {
         try {
             await openClawService.connect();
@@ -90,14 +96,6 @@ export function activate(context: vscode.ExtensionContext) {
         newChatSessionCommand
     );
 
-    // Sidebar view and status bar (after commands are registered)
-    try {
-        const openClawTreeProvider = new OpenClawTreeProvider();
-        const treeView = vscode.window.createTreeView('openclawNode.sidebar', { treeDataProvider: openClawTreeProvider });
-        context.subscriptions.push(treeView);
-    } catch (e) {
-        console.warn('OpenClaw: could not create sidebar view', e);
-    }
     try {
         const statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
         statusBarItem.text = '$(link) OpenClaw';

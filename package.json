@@ -69,7 +69,8 @@
       "openclawNode": [
         {
           "id": "openclawNode.sidebar",
-          "name": "OpenClaw"
+          "name": "OpenClaw",
+          "type": "tree"
         }
       ]
     },
@@ -136,6 +137,13 @@
           "type": "number",
           "default": 300,
           "description": "Autocomplete request delay in milliseconds"
+        },
+        "openclaw.chatResponseTimeoutSeconds": {
+          "type": "number",
+          "default": 600,
+          "minimum": 60,
+          "maximum": 7200,
+          "description": "How long to wait for a chat reply (seconds). Timer resets when Gateway sends in-progress chat/agent events. Increase if models or tools run longer."
         }
       }
     }
@@ -148,9 +156,11 @@
     "lint": "eslint src --ext ts",
     "test": "node ./out/test/runTest.js",
     "build:webview": "cd webview-ui && npm run build",
-    "install:webview": "cd webview-ui && npm install"
+    "install:webview": "cd webview-ui && npm install",
+    "pack": "vsce package --allow-missing-repository --no-rewrite-relative-links --skip-license"
   },
   "devDependencies": {
+    "@vscode/vsce": "^3.2.0",
     "@types/vscode": "^1.74.0",
     "@types/node": "16.x",
     "@types/ws": "^8.5.10",

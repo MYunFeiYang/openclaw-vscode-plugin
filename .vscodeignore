@@ -1,0 +1,19 @@
+# Do NOT add `node_modules/**` here — vsce would omit production deps (e.g. `ws`) and the extension would fail to load from VSIX.
+.vscode/**
+.vscode-test/**
+src/**
+**/*.ts
+!**/*.d.ts
+**/tsconfig.json
+.git/**
+.gitignore
+*.vsix
+webview-ui/src/**
+webview-ui/node_modules/**
+webview-ui/index.html
+webview-ui/package*.json
+webview-ui/tsconfig*.json
+webview-ui/vite.config.ts
+scripts/**
+.husky/**
+openclaw-plugin.code-workspace

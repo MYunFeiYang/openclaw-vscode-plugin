@@ -1,6 +1,5 @@
 import * as vscode from 'vscode';
 import { OpenClawService, ChatRequest, ChatResponse } from '../services/openclawService';
-import * as path from 'path';
 
 export class ChatPanel {
     public static currentPanel: ChatPanel | undefined;
@@ -91,12 +90,13 @@ export class ChatPanel {
 
             const editor = vscode.window.activeTextEditor;
             const workspaceFolder = vscode.workspace.workspaceFolders?.[0];
-            
+
             const request: ChatRequest = {
                 prompt: text,
                 context: {
                     selectedCode: editor?.document.getText(editor.selection) || '',
                     filePath: editor?.document.fileName || '',
+                    workspaceRoot: workspaceFolder?.uri.fsPath,
                     workspaceFiles: workspaceFolder ? await this.getWorkspaceFiles(workspaceFolder.uri.fsPath) : [],
                     sessionHistory: [] // This should be managed by the webview
                 },
