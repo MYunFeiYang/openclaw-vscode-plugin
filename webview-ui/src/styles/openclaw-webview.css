@@ -1,0 +1,55 @@
+/**
+ * Webview fills VS Code panel (avoid vh quirks in embedded views).
+ */
+html,
+body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+#app {
+  height: 100%;
+}
+
+/**
+ * Bridge Element Plus → VS Code theme tokens (webview).
+ */
+.openclaw-app .el-tabs__item {
+  color: var(--vscode-descriptionForeground);
+  font-size: 12px;
+  padding: 0 12px;
+  height: 32px;
+  line-height: 32px;
+}
+
+.openclaw-app .el-tabs__item.is-active {
+  color: var(--vscode-foreground);
+  font-weight: 600;
+}
+
+.openclaw-app .el-tabs__active-bar {
+  background-color: var(--vscode-focusBorder);
+}
+
+.openclaw-app .el-tabs__nav-wrap {
+  padding: 0 4px;
+}
+
+.openclaw-app .el-button--primary {
+  --el-button-bg-color: var(--vscode-button-background);
+  --el-button-border-color: var(--vscode-button-background);
+  --el-button-hover-bg-color: var(--vscode-button-hoverBackground);
+  --el-button-hover-border-color: var(--vscode-button-hoverBackground);
+  --el-button-active-bg-color: var(--vscode-button-hoverBackground);
+  --el-button-active-border-color: var(--vscode-button-hoverBackground);
+  color: var(--vscode-button-foreground) !important;
+}
+
+.openclaw-app .el-button.is-text {
+  color: var(--vscode-textLink-foreground);
+}
+
+.openclaw-app .el-button.is-text:hover {
+  color: var(--vscode-textLink-activeForeground);
+}

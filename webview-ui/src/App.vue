@@ -43,10 +43,11 @@ onMounted(() => {
 
 <style scoped>
 .openclaw-app {
-  height: 100vh;
+  height: 100%;
   display: flex;
   flex-direction: column;
   min-height: 0;
+  box-sizing: border-box;
   background: var(--vscode-editor-background);
   color: var(--vscode-editor-foreground);
 }

@@ -14,8 +14,8 @@
     <el-input
       v-model="inputText"
       type="textarea"
-      :rows="3"
-      placeholder="输入消息，按 Enter 发送，Shift+Enter 换行..."
+      :autosize="{ minRows: 2, maxRows: 8 }"
+      placeholder="输入消息，Enter 发送，Shift+Enter 换行"
       resize="none"
       @keydown="handleKeydown"
       :disabled="disabled"
@@ -99,14 +99,14 @@ window.addEventListener('message', (event) => {
 
 <style scoped>
 .chat-input {
-  padding: 16px;
+  padding: 10px 12px 12px;
   background: var(--vscode-editor-background);
-  border-top: 1px solid var(--vscode-panel-border);
 }
 
 .input-toolbar {
   display: flex;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px;
   margin-bottom: 8px;
 }
 
@@ -114,6 +114,7 @@ window.addEventListener('message', (event) => {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 8px;
   margin-top: 8px;
 }
 

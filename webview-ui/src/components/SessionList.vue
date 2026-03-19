@@ -50,19 +50,27 @@ const { currentSession } = storeToRefs(chatStore)
   display: flex;
   flex-direction: column;
   height: 100%;
+  min-height: 0;
   background: var(--vscode-sideBar-background);
 }
 .session-list-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 12px;
+  flex-shrink: 0;
+  padding: 8px 12px;
   border-bottom: 1px solid var(--vscode-panel-border);
   color: var(--vscode-editor-foreground);
+  font-size: 13px;
+  font-weight: 600;
 }
 .session-items {
   flex: 1;
-  padding: 8px 0;
+  min-height: 0;
+  padding: 6px 0;
+}
+.session-items :deep(.el-scrollbar__wrap) {
+  overflow-x: hidden;
 }
 .session-item {
   display: flex;
