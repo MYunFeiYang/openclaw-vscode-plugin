@@ -1,12 +1,24 @@
 import * as crypto from 'crypto';
 import type WebSocket from 'ws';
 import { ConfigManager } from '../utils/configManager';
+import {
+    normalizeChatHistoryPayload,
+    normalizeSessionsListPayload,
+    sortGatewaySessionsByRecency,
+    type GatewayHistoryMessage,
+    type GatewaySessionSummary,
+    type NormalizedSessionsList
+} from '../utils/gatewaySessions';
+
+export type { GatewayHistoryMessage, GatewaySessionSummary };
 
 /** Same as `WebSocket.OPEN` from `ws` — use constant so we do not `require('ws')` at extension load time. */
 const WS_OPEN = 1;
 
 export interface ChatRequest {
     prompt: string;
+    /** When set, chat.send uses this Gateway session key (OpenClaw 为会话源时必传). */
+    gatewaySessionKey?: string;
     context: {
         selectedCode: string;
         filePath: string;
@@ -47,6 +59,8 @@ export interface AutocompleteResponse {
 }
 
 const PLUGIN_SESSION_KEY_STATE = 'openclaw.pluginSessionKey';
+/** 侧栏上次选中的 Gateway 会话（同步后默认选中） */
+const LAST_UI_GATEWAY_SESSION_KEY = 'openclaw.lastUiGatewaySessionKey';
 
 type PendingChatEntry = {
     resolve: (text: string) => void;
@@ -473,13 +487,145 @@ export class OpenClawService {
             throw new Error('请先点击 Connect 连接 OpenClaw，对话仅支持 WebSocket。');
         }
         try {
-            const content = await this.sendChatRequestOverWs(messages);
+            const sessionKey =
+                request.gatewaySessionKey && request.gatewaySessionKey.length > 0
+                    ? request.gatewaySessionKey
+                    : await this.ensurePluginSessionKey();
+            const content = await this.sendChatRequestOverWs(messages, sessionKey);
             const codeBlocks = this.parseCodeBlocksFromContent(content);
             return { text: content, codeBlocks };
         } catch (error) {
             console.error('Chat request failed:', error);
             throw error;
         }
+    }
+
+    /** Gateway 会话列表（sessions.list）。须已 WebSocket 连接。 */
+    async listGatewaySessions(): Promise<NormalizedSessionsList> {
+        const attempts: Record<string, unknown>[] = [
+            { limit: 200, messageLimit: 0 },
+            { limit: 200 },
+            {}
+        ];
+        let lastErr: Error | undefined;
+        for (const params of attempts) {
+            try {
+                const payload = await this.sendGatewayRpc('sessions.list', params as Record<string, unknown>);
+                return normalizeSessionsListPayload(payload);
+            } catch (e) {
+                lastErr = e instanceof Error ? e : new Error(String(e));
+            }
+        }
+        throw lastErr ?? new Error('sessions.list 失败');
+    }
+
+    /**
+     * 记住用户在侧栏选中的会话，下次 `sessions.list` 同步后默认选中（若在列表中）。
+     * 也会参考 Gateway 返回的 activeSessionKey、以及历史 pluginSessionKey。
+     */
+    async rememberGatewaySessionSelection(sessionKey: string): Promise<void> {
+        if (!sessionKey || typeof sessionKey !== 'string') return;
+        await this.configManager.setGlobalState(LAST_UI_GATEWAY_SESSION_KEY, sessionKey);
+    }
+
+    /** 在已知合法 key 集合上解析同步后应选中的会话。 */
+    resolvePreferredSessionKey(validKeys: Set<string>, gatewayActiveKey?: string): string | undefined {
+        const lastUi = this.configManager.getGlobalState<string>(LAST_UI_GATEWAY_SESSION_KEY);
+        if (lastUi && validKeys.has(lastUi)) return lastUi;
+        if (gatewayActiveKey && validKeys.has(gatewayActiveKey)) return gatewayActiveKey;
+        const plugin =
+            this.pluginSessionKey ?? this.configManager.getGlobalState<string>(PLUGIN_SESSION_KEY_STATE);
+        if (plugin && validKeys.has(plugin)) return plugin;
+        return undefined;
+    }
+
+    /** 排序后的列表 + 应默认选中的 key（可能 undefined，由调用方再取 [0]）。 */
+    pickDefaultGatewaySessionAfterList(raw: NormalizedSessionsList): {
+        sorted: GatewaySessionSummary[];
+        preferKey: string | undefined;
+    } {
+        const sorted = sortGatewaySessionsByRecency(raw.sessions);
+        const keys = new Set(sorted.map((s) => s.key));
+        const prefer = this.resolvePreferredSessionKey(keys, raw.activeSessionKey) ?? sorted[0]?.key;
+        return { sorted, preferKey: prefer };
+    }
+
+    /** 新建会话后拉列表：优先选中新 key（若在列表中）。 */
+    pickGatewaySessionAfterCreate(newKey: string, raw: NormalizedSessionsList): {
+        sorted: GatewaySessionSummary[];
+        preferKey: string | undefined;
+    } {
+        const sorted = sortGatewaySessionsByRecency(raw.sessions);
+        const keys = new Set(sorted.map((s) => s.key));
+        const prefer = keys.has(newKey)
+            ? newKey
+            : (this.resolvePreferredSessionKey(keys, raw.activeSessionKey) ?? sorted[0]?.key);
+        return { sorted, preferKey: prefer };
+    }
+
+    /** 某会话的消息历史（chat.history；失败时尝试 sessions.preview）。 */
+    async getGatewayChatHistory(sessionKey: string, limit = 120): Promise<GatewayHistoryMessage[]> {
+        const keyVariants = [{ sessionKey, limit }, { key: sessionKey, limit }];
+        for (const params of keyVariants) {
+            try {
+                const payload = await this.sendGatewayRpc('chat.history', params as Record<string, unknown>);
+                return normalizeChatHistoryPayload(payload);
+            } catch {
+                /* try next */
+            }
+        }
+        try {
+            const payload = await this.sendGatewayRpc('sessions.preview', {
+                sessionKey,
+                messageLimit: limit
+            });
+            return normalizeChatHistoryPayload(payload);
+        } catch {
+            try {
+                const payload = await this.sendGatewayRpc('sessions.preview', {
+                    key: sessionKey,
+                    messageLimit: limit
+                });
+                return normalizeChatHistoryPayload(payload);
+            } catch {
+                return [];
+            }
+        }
+    }
+
+    /** 在 Gateway 上新建会话并返回 session key。 */
+    async createSessionOnGateway(label = 'OpenClaw VS Code'): Promise<string> {
+        try {
+            const payload = (await this.sendGatewayRpc('sessions.create', {
+                label
+            })) as { key?: string };
+            if (payload?.key && typeof payload.key === 'string') {
+                return payload.key;
+            }
+        } catch (e) {
+            const msg = (e instanceof Error ? e.message : String(e)).toLowerCase();
+            if (!msg.includes('unknown method')) {
+                throw e;
+            }
+        }
+        const fallback = `openclaw-vscode-${crypto.randomBytes(8).toString('hex')}`;
+        console.warn('OpenClaw: sessions.create 不可用，使用本地生成的 key（可能需在 Gateway 侧识别）:', fallback);
+        return fallback;
+    }
+
+    /** 从 Gateway 删除会话条目。 */
+    async deleteSessionOnGateway(sessionKey: string): Promise<void> {
+        const attempts = [{ key: sessionKey }, { sessionKey }];
+        let lastErr: Error | undefined;
+        for (const params of attempts) {
+            try {
+                await this.sendGatewayRpc('sessions.delete', params as Record<string, unknown>);
+                return;
+            } catch (e) {
+                lastErr = e instanceof Error ? e : new Error(String(e));
+            }
+        }
+        throw lastErr ?? new Error('sessions.delete 失败');
     }
 
     /** Clear persisted plugin session so next message creates a new Gateway session (not main). */
@@ -538,8 +684,10 @@ export class OpenClawService {
         });
     }
 
-    private async sendChatRequestOverWs(messages: Array<{ role: string; content: string }>): Promise<string> {
-        const sessionKey = await this.ensurePluginSessionKey();
+    private async sendChatRequestOverWs(
+        messages: Array<{ role: string; content: string }>,
+        sessionKey: string
+    ): Promise<string> {
         return new Promise((resolve, reject) => {
             const reqId = `chat-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
             let chatTimeoutId: ReturnType<typeof setTimeout> | undefined;

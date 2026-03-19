@@ -5,6 +5,7 @@ VSCode 插件：连接远程 OpenClaw 服务，提供 Cursor 风格的 AI 对话
 ## 功能
 
 - **右侧主界面 + 左侧活动栏图标**：主 UI 在 **辅助侧栏 / Secondary Side Bar**（`viewsContainers.secondarySidebar`），内含 **「会话」|「聊天」** 两个标签页。因辅助侧栏**不会**出现在左侧活动栏，另在 **活动栏** 增加同名图标容器（`openclawNodeActivity`），树中一项 **「在右侧打开 OpenClaw」** 可聚焦右侧视图。需 **VS Code ≥ 1.93**（或支持该能力的 Cursor 版本）。
+- **会话以 OpenClaw Gateway 为准**：列表来自 **`sessions.list`**，消息历史来自 **`chat.history`**（失败时尝试 **`sessions.preview`**）；发消息使用当前会话的 **`sessionKey`** 调用 **`chat.send`**。断开连接后侧栏列表会清空，Gateway 上数据仍在。新建/删除会话分别走 **`sessions.create`** / **`sessions.delete`**。同步后会 **默认选中上次在侧栏选的会话**（全局记住）；若无记录则尽量用 Gateway 返回的当前会话字段，否则用插件历史 **`sessionKey`**，再否则选 **最近更新** 的会话。
 - **实时补全**：基于 WebSocket 的 Inline 代码补全，可配置节流
 - **远程连接**：配置 OpenClaw 的 host/port、API Key、模型参数
 

@@ -52,6 +52,7 @@ export function activate(context: vscode.ExtensionContext) {
         try {
             await openClawService.connect();
             vscode.window.showInformationMessage('Connected to OpenClaw successfully!');
+            mainViewProvider.notifyGatewayConnected();
         } catch (error) {
             vscode.window.showErrorMessage(`Failed to connect to OpenClaw: ${error}`);
         }
@@ -59,6 +60,7 @@ export function activate(context: vscode.ExtensionContext) {
 
     const disconnectCommand = vscode.commands.registerCommand('openclawNode.disconnect', async () => {
         await openClawService.disconnect();
+        mainViewProvider.notifyGatewayDisconnected();
         vscode.window.showInformationMessage('Disconnected from OpenClaw');
     });
 
@@ -88,8 +90,19 @@ export function activate(context: vscode.ExtensionContext) {
     });
 
     const newChatSessionCommand = vscode.commands.registerCommand('openclawNode.newChatSession', async () => {
-        await openClawService.resetPluginChatSession();
-        vscode.window.showInformationMessage('下次在聊天中发消息时，会在 OpenClaw 上新建专用会话（不再使用主会话）。');
+        try {
+            if (!openClawService.getConnectionStatus()) {
+                vscode.window.showWarningMessage('请先 Connect，再在 Gateway 上新建会话。');
+                return;
+            }
+            await openClawService.createSessionOnGateway('OpenClaw VS Code');
+            await mainViewProvider.refreshGatewaySessions();
+            vscode.window.showInformationMessage('已在 OpenClaw Gateway 创建新会话，列表已刷新。');
+        } catch (e) {
+            vscode.window.showErrorMessage(
+                `新建 Gateway 会话失败: ${e instanceof Error ? e.message : String(e)}`
+            );
+        }
     });
 
     const activityLauncherProvider = new OpenClawActivityLauncherProvider();

@@ -14,10 +14,14 @@ export interface CodeBlock {
 
 export interface Session {
   id: string
+  /** OpenClaw Gateway session key（与 id 相同，用于 chat.send） */
+  gatewaySessionKey: string
   title: string
   messages: Message[]
   createdAt: Date
   updatedAt: Date
+  /** 是否已从 Gateway 拉过 chat.history */
+  historyLoaded?: boolean
 }
 
 export interface ChatRequest {
@@ -52,4 +56,11 @@ export interface VSCodeMessage {
   message?: string
   /** Extension → webview: switch main UI tab */
   tab?: 'sessions' | 'chat'
+  /** Gateway sync: session rows */
+  sessions?: Array<{ key: string; title?: string; updatedAt?: string }>
+  error?: string
+  preferSessionKey?: string | null
+  gatewaySessionKey?: string
+  messages?: Array<{ role: 'user' | 'assistant'; content: string; timestamp: string }>
+  key?: string
 }

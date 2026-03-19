@@ -21,11 +21,18 @@
 
 ## 本扩展使用的 Gateway API 子集
 
+**会话列表与历史以 Gateway 为权威**：侧栏会话来自 **`sessions.list`**；切换会话时拉 **`chat.history`**（失败时尝试 **`sessions.preview`**）；新建 / 删除为 **`sessions.create`** / **`sessions.delete`**。扩展 **不** 再把会话持久化到 VS Code `workspaceState`；断开 WebSocket 后列表清空，Gateway 侧数据仍在。
+
+**同步后默认选中哪条会话**：扩展在全局状态记住 **`openclaw.lastUiGatewaySessionKey`**（侧栏点击切换、发消息成功后会更新）。每次 `sessions.list` 成功后按顺序尝试：**记住的 key**（仍在列表中）→ **`sessions.list` 根字段**（若有 `activeSessionKey` / `currentSessionKey` 等）→ **`openclaw.pluginSessionKey`**（仍在列表中）→ **按 `updatedAt` 最近优先** 取列表第一项。列表展示顺序与默认选中逻辑一致（最近更新在前）。
+
 | 步骤 | 方法 / 事件 | 说明 |
 |------|-------------|------|
 | 握手 | `connect`（`req`） | 含 device auth v2、token、scopes |
-| 会话 | `sessions.create`（`req`） | `params: { label }`；成功则持久化返回的 **`key`** 作为 `sessionKey` |
-| 会话（兼容） | — | 若错误含 **`unknown method`** 且与 `sessions.create` 相关，则生成本地 **`openclaw-vscode-<hex>`** 作为 `sessionKey` 并持久化（仍非 `main`） |
+| 会话列表 | `sessions.list`（`req`） | 解析返回中的 `key` / `sessionKey`、`title` / `label`、`updatedAt` 等（实现见 `gatewaySessions.ts`） |
+| 历史 | `chat.history`（`req`） | `sessionKey` + 可选 `limit`；失败时回退 **`sessions.preview`** |
+| 新建会话 | `sessions.create`（`req`） | `params: { label }`；返回的 **`key`** 即 `sessionKey` |
+| 删除会话 | `sessions.delete`（`req`） | `sessionKey`（或兼容字段名，见 `openclawService`） |
+| 会话（兼容） | — | 若 `sessions.create` 报 **`unknown method`**，扩展可生成本地 **`openclaw-vscode-<hex>`** 作为 `sessionKey`（仍非 `main`） |
 | 发消息 | `chat.send`（`req`） | `sessionKey`, `message`, `idempotencyKey` |
 | 收回复 | `event: "chat"` | **`payload.state === "final"`** 时从 `payload.message` 取正文；代码中对 `agent`、`session.message` 等有兜底解析 |
 

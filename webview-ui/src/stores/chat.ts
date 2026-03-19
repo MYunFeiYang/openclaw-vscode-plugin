@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { Message, Session, ChatResponse } from '../types'
 import { sendMessage, onMessage } from '../utils/vscode'
+import { ElMessage } from 'element-plus'
 
 export type MainTab = 'sessions' | 'chat'
 
@@ -10,16 +11,77 @@ export const useChatStore = defineStore('chat', () => {
   const currentSession = ref<Session | null>(null)
   const isLoading = ref(false)
   const workspaceFiles = ref<string[]>([])
-  /** 与扩展命令「Focus Chat」同步：顶栏「会话 | 聊天」 */
   const activeMainTab = ref<MainTab>('chat')
+  /** Gateway 已连接且拉取过列表（或空列表也算一次结果） */
+  const gatewaySyncDone = ref(false)
 
   function setActiveMainTab(tab: MainTab) {
     activeMainTab.value = tab
   }
 
+  function sessionFromGatewayRow(row: {
+    key: string
+    title?: string
+    updatedAt?: string
+  }): Session {
+    return {
+      id: row.key,
+      gatewaySessionKey: row.key,
+      title: row.title || row.key.slice(0, 40) + (row.key.length > 40 ? '…' : ''),
+      messages: [],
+      createdAt: new Date(),
+      updatedAt: row.updatedAt ? new Date(row.updatedAt) : new Date(),
+      historyLoaded: false
+    }
+  }
+
+  function applyGatewaySessionList(
+    rows: Array<{ key: string; title?: string; updatedAt?: string }>,
+    preferKey?: string | null
+  ) {
+    const mapped = rows.map(sessionFromGatewayRow)
+    sessions.value = mapped
+    if (mapped.length === 0) {
+      currentSession.value = null
+      return
+    }
+    let pick =
+      preferKey != null && preferKey !== ''
+        ? mapped.find((s) => s.gatewaySessionKey === preferKey)
+        : undefined
+    if (!pick && currentSession.value) {
+      pick = mapped.find((s) => s.gatewaySessionKey === currentSession.value!.gatewaySessionKey)
+    }
+    currentSession.value = pick ?? mapped[0]
+    void loadHistoryForCurrent()
+  }
+
+  async function loadHistoryForCurrent() {
+    const s = currentSession.value
+    if (!s || s.historyLoaded) return
+    sendMessage('loadGatewayHistory', { gatewaySessionKey: s.gatewaySessionKey })
+  }
+
+  function mergeHistory(
+    gatewaySessionKey: string,
+    items: Array<{ role: 'user' | 'assistant'; content: string; timestamp: string }>
+  ) {
+    const s = sessions.value.find((x) => x.gatewaySessionKey === gatewaySessionKey)
+    if (!s) return
+    s.messages = items.map((m, i) => ({
+      id: `gw-${gatewaySessionKey}-${i}-${m.timestamp}`,
+      role: m.role,
+      content: m.content,
+      timestamp: new Date(m.timestamp)
+    }))
+    s.historyLoaded = true
+    if (currentSession.value?.gatewaySessionKey === gatewaySessionKey) {
+      currentSession.value = s
+    }
+  }
+
   // 初始化
   function init() {
-    // 监听VSCode消息
     onMessage((message) => {
       switch (message.type) {
         case 'response':
@@ -36,32 +98,66 @@ export const useChatStore = defineStore('chat', () => {
             setActiveMainTab(message.tab)
           }
           break
+        case 'gatewaySessionsRestored': {
+          gatewaySyncDone.value = true
+          const err = message.error
+          if (err) {
+            ElMessage.warning(`同步 Gateway 会话失败: ${err}`)
+          }
+          const list = Array.isArray(message.sessions) ? message.sessions : []
+          const prefer =
+            message.preferSessionKey !== undefined && message.preferSessionKey !== null
+              ? String(message.preferSessionKey)
+              : currentSession.value?.gatewaySessionKey
+          applyGatewaySessionList(list, prefer)
+          break
+        }
+        case 'gatewayHistoryRestored': {
+          const key = message.gatewaySessionKey ?? ''
+          if (message.error) {
+            ElMessage.warning(`加载历史失败: ${message.error}`)
+          }
+          const items = Array.isArray(message.messages) ? message.messages : []
+          mergeHistory(key, items)
+          break
+        }
+        case 'gatewaySessionCreated': {
+          if (message.error) {
+            ElMessage.error(`新建会话失败: ${message.error}`)
+          }
+          break
+        }
+        case 'gatewaySessionDeleted': {
+          if (message.error) {
+            ElMessage.error(`删除会话失败: ${message.error}`)
+          }
+          break
+        }
+        case 'gatewayDisconnected': {
+          sessions.value = []
+          currentSession.value = null
+          gatewaySyncDone.value = false
+          isLoading.value = false
+          ElMessage.info('已断开 OpenClaw，会话列表已清空（Gateway 上数据仍在）。')
+          break
+        }
       }
     })
 
-    // 创建默认会话
-    createNewSession()
+    sendMessage('syncGatewaySessions')
   }
 
-  // 创建新会话
-  function createNewSession() {
-    const newSession: Session = {
-      id: Date.now().toString(),
-      title: '新会话',
-      messages: [],
-      createdAt: new Date(),
-      updatedAt: new Date()
-    }
-    sessions.value.push(newSession)
-    currentSession.value = newSession
-    return newSession
+  /** 新建 Gateway 会话（列表由扩展 sync 刷新） */
+  async function createNewSession() {
+    sendMessage('createGatewaySession', { label: 'OpenClaw VS Code' })
   }
 
-  // 发送消息
   async function sendMessageToOpenClaw(text: string) {
-    if (!currentSession.value) return
+    if (!currentSession.value) {
+      ElMessage.warning('请先选择或新建一个 Gateway 会话')
+      return
+    }
 
-    // 添加用户消息
     const userMessage: Message = {
       id: Date.now().toString(),
       role: 'user',
@@ -73,11 +169,12 @@ export const useChatStore = defineStore('chat', () => {
 
     isLoading.value = true
 
-    // 发送到VSCode扩展
-    sendMessage('sendMessage', { text })
+    sendMessage('sendMessage', {
+      text,
+      gatewaySessionKey: currentSession.value.gatewaySessionKey
+    })
   }
 
-  // 处理响应
   function handleResponse(response: ChatResponse) {
     isLoading.value = false
 
@@ -94,16 +191,15 @@ export const useChatStore = defineStore('chat', () => {
     currentSession.value.messages.push(assistantMessage)
     currentSession.value.updatedAt = new Date()
 
-    // 更新会话标题（如果是第一条消息）
     if (currentSession.value.messages.length === 2) {
-      currentSession.value.title = currentSession.value.messages[0].content.slice(0, 30) + '...'
+      currentSession.value.title =
+        currentSession.value.messages[0].content.slice(0, 30) + '...'
     }
   }
 
-  // 处理错误
   function handleError(error: string) {
     isLoading.value = false
-    
+
     if (!currentSession.value) return
 
     const errorMessage: Message = {
@@ -116,22 +212,18 @@ export const useChatStore = defineStore('chat', () => {
     currentSession.value.messages.push(errorMessage)
   }
 
-  // 删除会话
-  function deleteSession(sessionId: string) {
-    const index = sessions.value.findIndex((s: Session) => s.id === sessionId)
-    if (index > -1) {
-      sessions.value.splice(index, 1)
-      if (currentSession.value?.id === sessionId) {
-        currentSession.value = sessions.value[0] || null
-      }
-    }
+  async function deleteSession(sessionId: string) {
+    const s = sessions.value.find((x) => x.id === sessionId)
+    if (!s) return
+    sendMessage('deleteGatewaySession', { gatewaySessionKey: s.gatewaySessionKey })
   }
 
-  // 切换会话
   function switchSession(sessionId: string) {
-    const session = sessions.value.find((s: Session) => s.id === sessionId)
+    const session = sessions.value.find((x) => x.id === sessionId)
     if (session) {
       currentSession.value = session
+      sendMessage('rememberGatewaySession', { gatewaySessionKey: session.gatewaySessionKey })
+      void loadHistoryForCurrent()
     }
   }
 
@@ -141,11 +233,13 @@ export const useChatStore = defineStore('chat', () => {
     isLoading,
     workspaceFiles,
     activeMainTab,
+    gatewaySyncDone,
     setActiveMainTab,
     init,
     createNewSession,
     sendMessageToOpenClaw,
     deleteSession,
-    switchSession
+    switchSession,
+    requestSyncGatewaySessions: () => sendMessage('syncGatewaySessions')
   }
 })

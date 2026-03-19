@@ -16,6 +16,9 @@
       </el-button>
     </div>
     <el-scrollbar class="session-items">
+      <p v-if="chatStore.sessions.length === 0" class="session-empty-hint">
+        会话来自 OpenClaw Gateway。请先 <strong>Connect</strong>，再点「新建」或等待列表同步。
+      </p>
       <div
         v-for="s in chatStore.sessions"
         :key="s.id"
@@ -76,6 +79,16 @@ const { currentSession } = storeToRefs(chatStore)
 }
 .session-item.active {
   background: var(--vscode-list-activeSelectionBackground);
+}
+.session-empty-hint {
+  margin: 12px 16px;
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--vscode-descriptionForeground);
+  background: var(--vscode-textBlockQuote-background);
+  border-radius: 6px;
+  border-left: 3px solid var(--vscode-textLink-foreground);
 }
 .session-title {
   flex: 1;

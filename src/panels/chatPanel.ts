@@ -48,7 +48,7 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
             async (message) => {
                 switch (message.type) {
                     case 'sendMessage':
-                        await this.handleSendMessage(message.text);
+                        await this.handleSendMessage(message.text, message.gatewaySessionKey);
                         break;
                     case 'getWorkspaceFiles':
                         await this.handleGetWorkspaceFiles();
@@ -64,6 +64,23 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
                         break;
                     case 'getConfig':
                         await this.handleGetConfig();
+                        break;
+                    case 'syncGatewaySessions':
+                        await this.handleSyncGatewaySessions();
+                        break;
+                    case 'rememberGatewaySession':
+                        await this.openClawService.rememberGatewaySessionSelection(
+                            typeof message.gatewaySessionKey === 'string' ? message.gatewaySessionKey : ''
+                        );
+                        break;
+                    case 'loadGatewayHistory':
+                        await this.handleLoadGatewayHistory(message.gatewaySessionKey);
+                        break;
+                    case 'createGatewaySession':
+                        await this.handleCreateGatewaySession(message.label);
+                        break;
+                    case 'deleteGatewaySession':
+                        await this.handleDeleteGatewaySession(message.gatewaySessionKey);
                         break;
                 }
             },
@@ -105,7 +122,7 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
         void this._view?.webview.postMessage(m);
     }
 
-    private async handleSendMessage(text: string) {
+    private async handleSendMessage(text: string | undefined, gatewaySessionKey: string | undefined) {
         try {
             if (!this.openClawService.getConnectionStatus()) {
                 this.post({
@@ -114,12 +131,20 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
                 });
                 return;
             }
+            if (!gatewaySessionKey || typeof gatewaySessionKey !== 'string') {
+                this.post({
+                    type: 'error',
+                    message: '未选择 Gateway 会话，请先在「会话」中选中一项或新建会话。'
+                });
+                return;
+            }
 
             const editor = vscode.window.activeTextEditor;
             const workspaceFolder = vscode.workspace.workspaceFolders?.[0];
 
             const request: ChatRequest = {
-                prompt: text,
+                prompt: text ?? '',
+                gatewaySessionKey,
                 context: {
                     selectedCode: editor?.document.getText(editor.selection) || '',
                     filePath: editor?.document.fileName || '',
@@ -135,6 +160,8 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
             };
 
             const response = await this.openClawService.sendChatRequest(request);
+
+            void this.openClawService.rememberGatewaySessionSelection(gatewaySessionKey);
 
             this.post({
                 type: 'response',
@@ -230,6 +257,158 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
             port: cfg.port,
             apiKey: cfg.apiKey
         });
+    }
+
+    private async handleSyncGatewaySessions(): Promise<void> {
+        try {
+            if (!this.openClawService.getConnectionStatus()) {
+                this.post({
+                    type: 'gatewaySessionsRestored',
+                    sessions: [],
+                    error: '未连接 Gateway，请先 Connect。'
+                });
+                return;
+            }
+            const raw = await this.openClawService.listGatewaySessions();
+            const { sorted, preferKey } = this.openClawService.pickDefaultGatewaySessionAfterList(raw);
+            if (preferKey) {
+                void this.openClawService.rememberGatewaySessionSelection(preferKey);
+            }
+            this.post({
+                type: 'gatewaySessionsRestored',
+                sessions: sorted.map((s) => ({
+                    key: s.key,
+                    title: s.title,
+                    updatedAt: s.updatedAt
+                })),
+                ...(preferKey != null && preferKey !== '' ? { preferSessionKey: preferKey } : {})
+            });
+        } catch (e) {
+            const msg = e instanceof Error ? e.message : String(e);
+            this.post({
+                type: 'gatewaySessionsRestored',
+                sessions: [],
+                error: msg,
+                preferSessionKey: undefined
+            });
+        }
+    }
+
+    private async handleLoadGatewayHistory(gatewaySessionKey: string | undefined): Promise<void> {
+        if (!gatewaySessionKey) {
+            this.post({ type: 'gatewayHistoryRestored', gatewaySessionKey: '', messages: [] });
+            return;
+        }
+        try {
+            if (!this.openClawService.getConnectionStatus()) {
+                this.post({
+                    type: 'gatewayHistoryRestored',
+                    gatewaySessionKey,
+                    messages: [],
+                    error: '未连接 Gateway。'
+                });
+                return;
+            }
+            const messages = await this.openClawService.getGatewayChatHistory(gatewaySessionKey);
+            this.post({
+                type: 'gatewayHistoryRestored',
+                gatewaySessionKey,
+                messages
+            });
+        } catch (e) {
+            const msg = e instanceof Error ? e.message : String(e);
+            this.post({
+                type: 'gatewayHistoryRestored',
+                gatewaySessionKey,
+                messages: [],
+                error: msg
+            });
+        }
+    }
+
+    private async handleCreateGatewaySession(label?: string): Promise<void> {
+        try {
+            if (!this.openClawService.getConnectionStatus()) {
+                this.post({
+                    type: 'gatewaySessionCreated',
+                    error: '未连接 Gateway，请先 Connect。'
+                });
+                return;
+            }
+            const key = await this.openClawService.createSessionOnGateway(
+                typeof label === 'string' && label.length > 0 ? label : 'OpenClaw VS Code'
+            );
+            const raw = await this.openClawService.listGatewaySessions();
+            const { sorted, preferKey } = this.openClawService.pickGatewaySessionAfterCreate(key, raw);
+            if (preferKey) {
+                void this.openClawService.rememberGatewaySessionSelection(preferKey);
+            }
+            this.post({
+                type: 'gatewaySessionsRestored',
+                sessions: sorted.map((s) => ({
+                    key: s.key,
+                    title: s.title,
+                    updatedAt: s.updatedAt
+                })),
+                ...(preferKey != null && preferKey !== '' ? { preferSessionKey: preferKey } : {})
+            });
+        } catch (e) {
+            this.post({
+                type: 'gatewaySessionCreated',
+                error: e instanceof Error ? e.message : String(e)
+            });
+        }
+    }
+
+    private async handleDeleteGatewaySession(gatewaySessionKey: string | undefined): Promise<void> {
+        if (!gatewaySessionKey) {
+            return;
+        }
+        try {
+            if (!this.openClawService.getConnectionStatus()) {
+                this.post({
+                    type: 'gatewaySessionDeleted',
+                    gatewaySessionKey,
+                    error: '未连接 Gateway。'
+                });
+                return;
+            }
+            await this.openClawService.deleteSessionOnGateway(gatewaySessionKey);
+            const raw = await this.openClawService.listGatewaySessions();
+            const { sorted, preferKey } = this.openClawService.pickDefaultGatewaySessionAfterList(raw);
+            if (preferKey) {
+                void this.openClawService.rememberGatewaySessionSelection(preferKey);
+            }
+            this.post({
+                type: 'gatewaySessionsRestored',
+                sessions: sorted.map((s) => ({
+                    key: s.key,
+                    title: s.title,
+                    updatedAt: s.updatedAt
+                })),
+                ...(preferKey != null && preferKey !== '' ? { preferSessionKey: preferKey } : {})
+            });
+        } catch (e) {
+            this.post({
+                type: 'gatewaySessionDeleted',
+                gatewaySessionKey,
+                error: e instanceof Error ? e.message : String(e)
+            });
+        }
+    }
+
+    /** Called from extension after Connect so UI can refresh session list. */
+    notifyGatewayConnected(): void {
+        void this.handleSyncGatewaySessions();
+    }
+
+    notifyGatewayDisconnected(): void {
+        this.post({ type: 'gatewayDisconnected' });
+    }
+
+    /** Awaitable refresh (e.g. command palette「新建会话」). */
+    async refreshGatewaySessions(): Promise<void> {
+        await this.handleSyncGatewaySessions();
     }
 
     private async getWorkspaceFiles(workspacePath: string): Promise<string[]> {
