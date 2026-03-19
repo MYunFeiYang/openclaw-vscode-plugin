@@ -1,0 +1,178 @@
+# OpenClaw VSCode Plugin
+
+VSCode 插件：连接远程 OpenClaw 服务，提供 Cursor 风格的 AI 对话与实时代码补全。
+
+## 功能
+
+- **聊天面板**：会话管理、多轮对话、代码块高亮与一键应用
+- **实时补全**：基于 WebSocket 的 Inline 代码补全，可配置节流
+- **远程连接**：配置 OpenClaw 的 host/port、API Key、模型参数
+
+## 技术栈
+
+- **插件**：TypeScript、VSCode Extension API
+- **前端**：Vue 3（Composition API）、Element Plus、Vite、Pinia
+
+## 安装与运行
+
+```bash
+# 安装依赖
+npm install
+npm run install:webview
+
+# 编译扩展并构建 Webview
+npm run compile
+npm run build:webview
+
+# 在 VSCode 中按 F5 启动扩展开发主机进行调试
+```
+
+**若出现 `command '...' already exists`**：通常是两个扩展注册了同一命令 ID。本仓库已使用 **`openclawNode.*`** 命令与 **`openclawNode.sidebar`** 视图，避免与仍使用 `openclaw.*` 的旧版/其他 OpenClaw 扩展冲突。若仍报错，在扩展视图里**禁用**重复安装的同类扩展后重载窗口。
+
+## 配置
+
+在 VSCode 设置中搜索 `OpenClaw`，或通过插件设置页配置：
+
+| 配置项 | 说明 | 默认值 |
+|--------|------|--------|
+| `openclaw.host` | OpenClaw 服务地址 | `localhost` |
+| `openclaw.port` | 端口 | `8080` |
+| `openclaw.apiKey` | API 密钥（可选） | 空 |
+| `openclaw.temperature` | 模型温度 (0–1) | `0.2` |
+| `openclaw.maxContextLength` | 最大上下文长度 | `4096` |
+| `openclaw.enableAutocomplete` | 是否启用实时补全 | `true` |
+| `openclaw.autocompleteDelay` | 补全请求节流（毫秒） | `300` |
+
+---
+
+## 与 OpenClaw Gateway 的连接方式（与源码一致）
+
+权威方法列表见 OpenClaw 仓库 [`src/gateway/server-methods-list.ts`](https://github.com/openclaw/openclaw/blob/main/src/gateway/server-methods-list.ts)；协议说明见 [Gateway Protocol](https://docs.openclaw.ai/gateway/protocol)。**更完整的插件侧对照表**见本仓库 [`docs/gateway-api.md`](docs/gateway-api.md)。
+
+### 基础地址
+
+- **HTTP**：`http://{host}:{port}`（可选探测，见下）
+- **WebSocket**：`ws://{host}:{port}`（根路径，**聊天与握手均在此**）
+
+### WebSocket 帧
+
+- **请求**：`{ type: "req", id, method, params }`
+- **响应**：`{ type: "res", id, ok, payload | error }`
+- **事件**：`{ type: "event", event, payload, ... }`
+
+### WebSocket 握手（connect）
+
+1. 连接后**先等待** `event: "connect.challenge"`，`payload: { nonce, ts }`。
+2. 发送 **`method: "connect"`** 的 `req`，其中（与 [`openclawService.ts`](src/services/openclawService.ts) 一致）：
+   - `client`: `{ id: "cli", version, platform: "macos", mode: "cli" }`
+   - `role`: `"operator"`
+   - `scopes`: **`["operator.read", "operator.write", "operator.admin"]`**（`chat.send` 等需 write；含 admin 与官方 scope 策略一致）
+   - `auth`: `{ token }`（对应设置项 `openclaw.apiKey`）
+   - **`device`**（device auth v2）：
+     - **`device.id`**：`SHA256(rawEd25519PublicKey32Bytes)` 的 **64 位 hex**
+     - **`device.publicKey`**：**32 字节原始公钥** 的 **base64**（非 PEM、非 SPKI 整段）
+     - **`device.signature`**：对 UTF-8 字符串 **`v2|deviceId|cli|cli|operator|<scopes>|signedAtMs|token|nonce`**（scopes 为逗号拼接的上述三项）做 **Ed25519** 签名后的 base64
+     - **`device.signedAt`**：与签名串中的 `signedAtMs` 一致（通常用 challenge 的 `ts`）
+     - **`device.nonce`**：与 challenge 的 `nonce` 一致
+3. 私钥为 **PKCS#8 DER**，保存在 VS Code **Secret Storage**（`openclaw.devicePrivateKey`），保证配对设备身份稳定。
+4. 成功：`type: "res", ok: true, payload.type: "hello-ok"`，且 `id` 与 connect 请求一致。**握手失败不会回退 HTTP**；Connect 仅以 WS 结果为准。
+
+### 连接成功后的会话与聊天
+
+- **`sessions.create`**（若 Gateway 支持）：hello-ok 后调用，`params: { label: "OpenClaw VS Code" }`，响应中的 **`key`** 持久化为插件专用会话（**非 `main`**）。若返回 **`unknown method: sessions.create`**（旧版/裁剪 Gateway），则生成本地 **`openclaw-vscode-<hex>`** 作为 `sessionKey` 并持久化。
+- **`chat.send`**：`sessionKey`、`message`、`idempotencyKey`（与本次 `req` 的 `id` 一致即可）。侧效应方法需 idempotency，与官方一致。
+- **收稿**：优先等待 **`event: "chat"`** 且 **`payload.state === "final"`**，从 `payload.message` 解析正文（并兼容 `agent` / `session.message` 等兜底）。**聊天不经过 HTTP**。
+
+### HTTP（仅探测，非聊天主路径）
+
+- **`testConnection()`**（如聊天面板内测试）：`POST /v1/chat/completions`，OpenAI 兼容小请求 + `Authorization: Bearer <token>`。若 **404**，说明未启用 HTTP Chat Completions；**不影响**仅用 WebSocket 的 Connect/聊天。
+- **当前扩展不对用户聊天走 HTTP**；`getConnectionStatus()` 在 HTTP 探测成功时也可能为 true，但发送消息仍要求 WS 已连接。
+
+---
+
+## 与 OpenClaw 的通讯协议（历史草稿 / 非 Gateway 形态）
+
+以下 **HTTP `/health`、`/chat`、补全用 `ws://.../openclaw/ws`** 等描述为**早期或自定义后端**草稿，**与当前对接官方 Gateway 的实现不一致**。实际 Gateway 补全与对话以本节上方及 [`docs/gateway-api.md`](docs/gateway-api.md) 为准。
+
+### 基础地址（历史说明）
+
+- **HTTP**：`http://{host}:{port}`
+- **WebSocket**：`ws://{host}:{port}`（Gateway 无 `/openclaw/ws` 前缀）
+
+---
+
+### 1. HTTP 接口（历史草稿，非当前 Gateway 聊天路径）
+
+#### 1.1 健康检查（连接测试）
+
+- **草稿中的 URL**：`{httpBase}/health` — **当前 Gateway 探测未使用此路径**，请以 `testConnection` 使用的 `/v1/chat/completions` 或 WS 为准。
+
+#### 1.2 对话
+
+- **草稿中的 URL**：`{httpBase}/chat` — **当前扩展聊天走 WS `chat.send`**，见上文。
+
+---
+
+### 2. WebSocket 接口（实时补全）
+
+- **当前 Gateway**：补全若启用，应与 **同一 WS** 上的 Gateway 协议一致；插件中 [`autocompleteProvider`](src/providers/autocompleteProvider.ts) 仍发送 **非标准** JSON（`type: "autocomplete"`），**需与真实 Gateway 能力核对**，可能与官方方法列表不一致。
+- **历史草稿中的地址** `ws://{host}:{port}/openclaw/ws` **不适用于** 官方 Gateway 根路径 WS。
+
+#### 2.1 插件 → OpenClaw（补全请求）
+
+插件发送 JSON 文本消息，例如：
+
+```json
+{
+  "type": "autocomplete",
+  "requestId": "唯一请求 ID（字符串）",
+  "currentCode": "光标前的完整代码内容",
+  "cursorPosition": 123,
+  "fileType": "typescript",
+  "timeout": 500
+}
+```
+
+- `cursorPosition`：光标在 `currentCode` 中的字符索引（从 0 开始）。
+- `timeout`：插件侧等待响应的超时时间（毫秒），超时后不再使用该次响应。
+
+#### 2.2 OpenClaw → 插件（补全响应）
+
+OpenClaw 返回 JSON 文本消息，需包含与请求一致的 `requestId`，以便插件匹配：
+
+**成功示例：**
+
+```json
+{
+  "requestId": "与请求中的 requestId 一致",
+  "completionText": "建议补全的代码片段",
+  "confidence": 0.85,
+  "isTruncated": false
+}
+```
+
+**错误示例：**
+
+```json
+{
+  "requestId": "与请求中的 requestId 一致",
+  "error": "错误描述"
+}
+```
+
+- `confidence`：置信度 0–1，插件仅当 `confidence > 0.5` 时展示补全。
+- `isTruncated`：补全是否被截断。
+
+若 OpenClaw 不支持实时补全或连接失败，插件会关闭该功能并提示用户。
+
+---
+
+### 3. 超时与错误
+
+- **Gateway 聊天（`chat.send`）**：插件侧约 **60 秒** 未收到终态回复则提示「OpenClaw 响应超时」。
+- **Gateway RPC**：单次 RPC 约 **60 秒** 超时。
+- **HTTP 探测**：`makeHttpRequest` 默认 **5 秒**；**`testConnection()`** 调用时对 `/v1/chat/completions` 使用 **10 秒**。中止时可能提示「OpenClaw 响应超时，请检查服务状态」。
+- **补全请求**：插件侧 500ms 超时，超时后丢弃该次补全，不打断输入。
+- **WebSocket 连接（Connect）**：约 **10 秒** 内未收到 `hello-ok` 则视为连接失败（见 `openclawService` 中 `connectTimeout`）。
+
+以上为插件侧行为说明；对接 **官方 Gateway** 时以 [Gateway Protocol](https://docs.openclaw.ai/gateway/protocol) 与仓库 `server-methods-list.ts` 为准。

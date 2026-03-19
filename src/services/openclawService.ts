@@ -1,0 +1,739 @@
+import * as crypto from 'crypto';
+import WebSocket from 'ws';
+import { ConfigManager } from '../utils/configManager';
+
+export interface ChatRequest {
+    prompt: string;
+    context: {
+        selectedCode: string;
+        filePath: string;
+        workspaceFiles: string[];
+        sessionHistory: Array<{role: 'user' | 'assistant', content: string}>;
+    };
+    modelParams: {
+        temperature: number;
+        maxContextLength: number;
+        codeLanguage: string;
+    };
+}
+
+export interface ChatResponse {
+    codeBlocks: Array<{
+        language: string;
+        code: string;
+        filePath?: string;
+    }>;
+    text: string;
+    error?: string;
+}
+
+export interface AutocompleteRequest {
+    currentCode: string;
+    cursorPosition: number;
+    fileType: string;
+    timeout: number;
+}
+
+export interface AutocompleteResponse {
+    completionText: string;
+    confidence: number;
+    isTruncated: boolean;
+    error?: string;
+}
+
+const PLUGIN_SESSION_KEY_STATE = 'openclaw.pluginSessionKey';
+
+type PendingChatEntry = {
+    resolve: (text: string) => void;
+    reject: (err: Error) => void;
+    chunks: string[];
+};
+
+export class OpenClawService {
+    private ws: WebSocket | null = null;
+    private httpBaseUrl = '';
+    private wsUrl = '';
+    private isConnected = false;
+    /** True when HTTP /v1/chat/completions works (e.g. after testConnection or successful chat). Enables chat without WS. */
+    private httpAvailable = false;
+    /** Pending chat requests by req id: resolve/reject and optional streaming chunks */
+    private pendingChat = new Map<string, PendingChatEntry>();
+    /** Generic RPC (sessions.create, etc.) awaiting type "res" */
+    private pendingRpc = new Map<string, { resolve: (payload: unknown) => void; reject: (err: Error) => void; timeoutId: ReturnType<typeof setTimeout> }>();
+    /** Dedicated Gateway session for this plugin (not `main`) */
+    private pluginSessionKey: string | null = null;
+
+    constructor(private configManager: ConfigManager) {
+        this.updateUrls();
+        this.configManager.onConfigChanged(() => this.updateUrls());
+    }
+
+    private updateUrls() {
+        const host = this.configManager.get('host');
+        const port = this.configManager.get('port');
+        this.httpBaseUrl = `http://${host}:${port}`;
+        this.wsUrl = `ws://${host}:${port}`;
+    }
+
+    /** Remove all map keys that reference the same pending chat entry (req id + server runId aliases). */
+    private removePendingChatEntry(entry: PendingChatEntry): boolean {
+        let removed = false;
+        for (const [k, v] of [...this.pendingChat.entries()]) {
+            if (v === entry) {
+                this.pendingChat.delete(k);
+                removed = true;
+            }
+        }
+        return removed;
+    }
+
+    private resolvePendingChatEntry(entry: PendingChatEntry, text: string): void {
+        this.removePendingChatEntry(entry);
+        entry.resolve(text);
+    }
+
+    private rejectPendingChatEntry(entry: PendingChatEntry, err: Error): void {
+        this.removePendingChatEntry(entry);
+        entry.reject(err);
+    }
+
+    private pendingChatHasEntry(entry: PendingChatEntry): boolean {
+        for (const v of this.pendingChat.values()) {
+            if (v === entry) return true;
+        }
+        return false;
+    }
+
+    /** Gateway may use state "final" or other terminal labels. */
+    private isTerminalChatState(state: unknown): boolean {
+        if (typeof state !== 'string') return false;
+        const s = state.toLowerCase();
+        return s === 'final' || s === 'complete' || s === 'completed' || s === 'done' || s === 'success';
+    }
+
+    /** Register server runId / job id as alias so event frames can match pending chat. */
+    private aliasPendingChatKeys(entry: PendingChatEntry, ...ids: unknown[]): void {
+        for (const id of ids) {
+            if (id == null) continue;
+            const s = typeof id === 'string' ? id : typeof id === 'number' || typeof id === 'bigint' ? String(id) : '';
+            if (s.length > 0 && !this.pendingChat.has(s)) {
+                this.pendingChat.set(s, entry);
+            }
+        }
+    }
+
+    async connect(): Promise<void> {
+        if (this.ws && this.isConnected) {
+            return;
+        }
+
+        return new Promise((resolve, reject) => {
+            const token = this.configManager.get('apiKey');
+            if (!token) {
+                reject(new Error('OpenClaw Gateway token not configured (openclaw.apiKey)'));
+                return;
+            }
+
+            const ws = new WebSocket(this.wsUrl);
+            this.ws = ws;
+            let resolved = false;
+            let connectReqId: string | null = null;
+            const connectTimeout = setTimeout(() => {
+                if (resolved) return;
+                resolved = true;
+                ws.close();
+                this.ws = null;
+                reject(new Error('Connection timeout (no hello-ok from Gateway)'));
+            }, 10000);
+
+            const finishConnectAfterHelloOk = async () => {
+                if (resolved) return;
+                clearTimeout(connectTimeout);
+                try {
+                    await this.ensurePluginSessionKey();
+                    if (resolved) return;
+                    resolved = true;
+                    this.isConnected = true;
+                    console.log('WebSocket connected to OpenClaw Gateway');
+                    resolve();
+                } catch (e) {
+                    if (!resolved) {
+                        resolved = true;
+                        this.isConnected = false;
+                        reject(e instanceof Error ? e : new Error(String(e)));
+                    }
+                    ws.close();
+                    this.ws = null;
+                }
+            };
+
+            const doReject = (err: Error) => {
+                if (resolved) return;
+                resolved = true;
+                clearTimeout(connectTimeout);
+                this.isConnected = false;
+                reject(err);
+            };
+
+            ws.on('open', () => {
+                // Wait for connect.challenge; do not set isConnected yet
+            });
+
+            ws.on('message', async (data: Buffer | string) => {
+                const raw = data.toString();
+                try {
+                    const msg = JSON.parse(raw);
+                    if (msg.type === 'event' && msg.event === 'connect.challenge') {
+                        const payload = msg.payload || {};
+                        const nonce = payload.nonce || '';
+                        const ts = payload.ts ?? 0;
+                        const { deviceId, publicKey, signatureB64, signedAt } = await this.signChallenge(nonce, ts, token);
+                        const reqId = `vscode-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+                        connectReqId = reqId;
+                        ws.send(JSON.stringify({
+                            type: 'req',
+                            id: reqId,
+                            method: 'connect',
+                            params: {
+                                minProtocol: 3,
+                                maxProtocol: 3,
+                                client: { id: 'cli', version: '0.1.0', platform: 'macos', mode: 'cli' },
+                                role: 'operator',
+                                scopes: ['operator.read', 'operator.write', 'operator.admin'],
+                                caps: [],
+                                commands: [],
+                                permissions: {},
+                                auth: { token },
+                                locale: 'en-US',
+                                userAgent: 'openclaw-cli/0.1.0',
+                                device: {
+                                    id: deviceId,
+                                    publicKey,
+                                    signature: signatureB64,
+                                    signedAt,
+                                    nonce
+                                }
+                            }
+                        }));
+                        return;
+                    }
+                    if (msg.type === 'res' && msg.id && this.pendingRpc.has(msg.id)) {
+                        const entry = this.pendingRpc.get(msg.id)!;
+                        this.pendingRpc.delete(msg.id);
+                        clearTimeout(entry.timeoutId);
+                        if (msg.ok === true) {
+                            entry.resolve(msg.payload);
+                        } else {
+                            const errMsg = msg.error?.message || msg.error?.code || JSON.stringify(msg.error ?? 'RPC failed');
+                            entry.reject(new Error(errMsg));
+                        }
+                        return;
+                    }
+                    if (msg.type === 'res' && msg.id && connectReqId !== null && msg.id === connectReqId) {
+                        if (msg.ok === true && msg.payload?.type === 'hello-ok') {
+                            void finishConnectAfterHelloOk();
+                            return;
+                        }
+                        if (msg.ok === false) {
+                            const errMsg = msg.error?.message || msg.error?.code || JSON.stringify(msg.error);
+                            doReject(new Error(`Gateway rejected connect: ${errMsg}`));
+                            return;
+                        }
+                    }
+                    // Chat: res for chat.send id — may be ack only (wait for event) or immediate body
+                    if (msg.type === 'res' && msg.id) {
+                        const pending = this.pendingChat.get(msg.id);
+                        if (pending) {
+                            if (msg.ok === false) {
+                                const errMsg = msg.error?.message || msg.error?.code || String(msg.error ?? 'Chat failed');
+                                this.rejectPendingChatEntry(pending, new Error(errMsg));
+                                return;
+                            }
+                            if (msg.ok === true) {
+                                const pl = (msg.payload ?? {}) as Record<string, unknown>;
+                                const st = String(pl.status ?? '').toLowerCase();
+                                const inProgress = ['started', 'pending', 'running', 'streaming', 'queued', 'processing'].includes(st);
+                                if (inProgress) {
+                                    this.aliasPendingChatKeys(pending, pl.runId, pl.jobId, pl.id);
+                                    return;
+                                }
+                                const nested = pl.message ?? pl.text ?? pl.content ?? pl.response ?? null;
+                                const direct = this.extractChatMessageText(nested ?? pl);
+                                if (direct.length > 0) {
+                                    this.resolvePendingChatEntry(pending, direct);
+                                    return;
+                                }
+                                // Ack-style ok with no body yet — keep waiting (avoid resolve('') so UI stays correct)
+                                if (pl.runId != null || pl.jobId != null || Object.keys(pl).length === 0) {
+                                    this.aliasPendingChatKeys(pending, pl.runId, pl.jobId, pl.id);
+                                    return;
+                                }
+                                this.resolvePendingChatEntry(pending, '');
+                                return;
+                            }
+                        }
+                    }
+                    if (this.pendingChat.size > 0 && msg.type === 'event' && (msg.event === 'chat' || msg.event === 'agent' || msg.event === 'session.message')) {
+                        console.log('[OpenClaw] event:', msg.event, 'state:', (msg.payload as Record<string, unknown> | undefined)?.state, 'runId:', (msg.payload as Record<string, unknown> | undefined)?.runId);
+                    }
+                    // Gateway: event "chat" / "agent" terminal state carries the assistant message
+                    const chatPayload = msg.type === 'event' && (msg.event === 'chat' || msg.event === 'agent') ? (msg.payload as Record<string, unknown> | undefined) : undefined;
+                    const isChatFinal =
+                        chatPayload != null && this.isTerminalChatState(chatPayload.state);
+                    if (isChatFinal && (msg.event === 'chat' || msg.event === 'agent')) {
+                        const runId = chatPayload.runId;
+                        let pending = runId ? this.pendingChat.get(String(runId)) : undefined;
+                        if (!pending && this.pendingChat.size === 1) {
+                            const only = this.pendingChat.entries().next().value as [string, PendingChatEntry] | undefined;
+                            pending = only?.[1];
+                        }
+                        if (pending) {
+                            const m = chatPayload.message ?? chatPayload;
+                            const text = this.extractChatMessageText(m);
+                            this.resolvePendingChatEntry(pending, text);
+                            return;
+                        }
+                    }
+                    // session.message: some gateways send reply as this event (assistant turn)
+                    if (msg.type === 'event' && msg.event === 'session.message' && msg.payload && this.pendingChat.size >= 1) {
+                        const p = msg.payload as Record<string, unknown>;
+                        const role = typeof p.role === 'string' ? p.role.toLowerCase() : '';
+                        if (!role || role === 'assistant' || role === 'agent') {
+                            let pending: PendingChatEntry | undefined;
+                            const rid = p.runId ?? p.id;
+                            if (typeof rid === 'string') pending = this.pendingChat.get(rid);
+                            if (!pending && this.pendingChat.size === 1) {
+                                pending = this.pendingChat.entries().next().value?.[1];
+                            }
+                            if (pending) {
+                                const text = this.extractChatMessageText(p.message ?? p);
+                                if (text.length > 0) {
+                                    this.resolvePendingChatEntry(pending, text);
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                    if (msg.type === 'event' && msg.event === 'chat' && msg.payload?.state === 'error') {
+                        const ep = msg.payload as Record<string, unknown>;
+                        const runId = ep.runId;
+                        let pending = runId ? this.pendingChat.get(String(runId)) : undefined;
+                        if (!pending && this.pendingChat.size === 1) {
+                            pending = this.pendingChat.entries().next().value?.[1];
+                        }
+                        if (pending) {
+                            this.rejectPendingChatEntry(pending, new Error(String(ep.errorMessage ?? 'Chat error')));
+                            return;
+                        }
+                    }
+                    // Gateway broadcasts (health, tick, …) are not legacy frames — skip noisy handler
+                    if (msg.type === 'event') {
+                        return;
+                    }
+                    this.handleWebSocketMessage(raw);
+                } catch (e) {
+                    console.error('WS message parse error:', e);
+                }
+            });
+
+            ws.on('error', (error: Error) => {
+                console.error('WebSocket error:', error);
+                doReject(error instanceof Error ? error : new Error(String(error)));
+            });
+
+            ws.on('close', () => {
+                this.isConnected = false;
+                this.ws = null;
+                if (!resolved) {
+                    doReject(new Error('WebSocket closed before hello-ok'));
+                }
+            });
+        });
+    }
+
+    private async getOrCreateDeviceKey(): Promise<{ privateKeyDer: Buffer; rawPubKey: Buffer }> {
+        const stored = await this.configManager.getSecret('openclaw.devicePrivateKey');
+        if (stored) {
+            const privateKeyDer = Buffer.from(stored, 'base64');
+            const privateKeyObj = crypto.createPrivateKey({ key: privateKeyDer, format: 'der', type: 'pkcs8' });
+            const pubKeyDer = crypto.createPublicKey(privateKeyObj).export({ type: 'spki', format: 'der' }) as Buffer;
+            const rawPubKey = pubKeyDer.subarray(pubKeyDer.length - 32);
+            return { privateKeyDer, rawPubKey };
+        }
+        const { publicKey: pubKeyDer, privateKey: privKeyDer } = crypto.generateKeyPairSync('ed25519', {
+            publicKeyEncoding: { type: 'spki', format: 'der' },
+            privateKeyEncoding: { type: 'pkcs8', format: 'der' }
+        });
+        const privBuf = privKeyDer as Buffer;
+        await this.configManager.setSecret('openclaw.devicePrivateKey', privBuf.toString('base64'));
+        const pubBuf = pubKeyDer as Buffer;
+        const rawPubKey = pubBuf.subarray(pubBuf.length - 32);
+        return { privateKeyDer: privBuf, rawPubKey };
+    }
+
+    private async signChallenge(nonce: string, ts: number, token: string): Promise<{ deviceId: string; publicKey: string; signatureB64: string; signedAt: number }> {
+        const { privateKeyDer, rawPubKey } = await this.getOrCreateDeviceKey();
+        const deviceId = crypto.createHash('sha256').update(rawPubKey).digest('hex');
+        const signedAtMs = typeof ts === 'number' && ts > 0 ? ts : Date.now();
+        const scopes = 'operator.read,operator.write,operator.admin';
+        const v2Payload = ['v2', deviceId, 'cli', 'cli', 'operator', scopes, String(signedAtMs), token || '', nonce].join('|');
+        const privateKeyObj = crypto.createPrivateKey({ key: privateKeyDer, format: 'der', type: 'pkcs8' });
+        const sig = crypto.sign(null, Buffer.from(v2Payload, 'utf8'), privateKeyObj);
+        return {
+            deviceId,
+            publicKey: rawPubKey.toString('base64'),
+            signatureB64: sig.toString('base64'),
+            signedAt: signedAtMs
+        };
+    }
+
+    async disconnect(): Promise<void> {
+        for (const [, entry] of this.pendingRpc) {
+            clearTimeout(entry.timeoutId);
+            entry.reject(new Error('Disconnected'));
+        }
+        this.pendingRpc.clear();
+        const seenChat = new Set<PendingChatEntry>();
+        for (const [, p] of this.pendingChat) {
+            if (!seenChat.has(p)) {
+                seenChat.add(p);
+                p.reject(new Error('Disconnected'));
+            }
+        }
+        this.pendingChat.clear();
+        if (this.ws) {
+            this.ws.close();
+            this.ws = null;
+            this.isConnected = false;
+        }
+    }
+
+    async sendChatRequest(request: ChatRequest): Promise<ChatResponse> {
+        const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [];
+        const ctx = request.context;
+        if (ctx.filePath || ctx.selectedCode) {
+            let systemContent = '';
+            if (ctx.filePath) systemContent += `Current file: ${ctx.filePath}\n`;
+            if (ctx.selectedCode) systemContent += `Selected code:\n\`\`\`\n${ctx.selectedCode.slice(0, 2000)}\n\`\`\`\n`;
+            if (ctx.workspaceFiles?.length) systemContent += `Workspace files (sample): ${ctx.workspaceFiles.slice(0, 20).join(', ')}\n`;
+            if (systemContent) messages.push({ role: 'system', content: systemContent });
+        }
+        for (const m of ctx.sessionHistory || []) {
+            messages.push({ role: m.role, content: m.content });
+        }
+        messages.push({ role: 'user', content: request.prompt });
+
+        // Chat 仅通过 WebSocket（当前 Gateway 不提供 HTTP 对话接口）
+        if (!this.ws || !this.isConnected) {
+            throw new Error('请先点击 Connect 连接 OpenClaw，对话仅支持 WebSocket。');
+        }
+        try {
+            const content = await this.sendChatRequestOverWs(messages);
+            const codeBlocks = this.parseCodeBlocksFromContent(content);
+            return { text: content, codeBlocks };
+        } catch (error) {
+            console.error('Chat request failed:', error);
+            throw error;
+        }
+    }
+
+    /** Clear persisted plugin session so next message creates a new Gateway session (not main). */
+    async resetPluginChatSession(): Promise<void> {
+        this.pluginSessionKey = null;
+        await this.configManager.deleteGlobalState(PLUGIN_SESSION_KEY_STATE);
+    }
+
+    private async ensurePluginSessionKey(): Promise<string> {
+        if (this.pluginSessionKey) return this.pluginSessionKey;
+        const stored = this.configManager.getGlobalState<string>(PLUGIN_SESSION_KEY_STATE);
+        if (stored) {
+            this.pluginSessionKey = stored;
+            return stored;
+        }
+        try {
+            const payload = (await this.sendGatewayRpc('sessions.create', {
+                label: 'OpenClaw VS Code'
+            })) as { key?: string };
+            if (payload?.key && typeof payload.key === 'string') {
+                this.pluginSessionKey = payload.key;
+                await this.configManager.setGlobalState(PLUGIN_SESSION_KEY_STATE, payload.key);
+                console.log('OpenClaw: plugin session (sessions.create):', payload.key);
+                return payload.key;
+            }
+        } catch (e) {
+            const msg = (e instanceof Error ? e.message : String(e)).toLowerCase();
+            if (!msg.includes('unknown method')) {
+                throw e;
+            }
+        }
+        const fallback = `openclaw-vscode-${crypto.randomBytes(8).toString('hex')}`;
+        this.pluginSessionKey = fallback;
+        await this.configManager.setGlobalState(PLUGIN_SESSION_KEY_STATE, fallback);
+        console.warn(
+            'OpenClaw: Gateway 不支持 sessions.create，已生成专用 sessionKey（非 main）。若首条 chat 失败，请升级 Gateway 或检查会话策略。',
+            fallback
+        );
+        return fallback;
+    }
+
+    private sendGatewayRpc(method: string, params: Record<string, unknown>): Promise<unknown> {
+        const sock = this.ws;
+        if (!sock || sock.readyState !== WebSocket.OPEN) {
+            return Promise.reject(new Error('WebSocket not open'));
+        }
+        const id = `rpc-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+        return new Promise((resolve, reject) => {
+            const timeoutId = setTimeout(() => {
+                if (this.pendingRpc.delete(id)) {
+                    reject(new Error(`RPC 超时: ${method}`));
+                }
+            }, 60000);
+            this.pendingRpc.set(id, { resolve, reject, timeoutId });
+            sock.send(JSON.stringify({ type: 'req', id, method, params }));
+        });
+    }
+
+    private async sendChatRequestOverWs(messages: Array<{ role: string; content: string }>): Promise<string> {
+        const sessionKey = await this.ensurePluginSessionKey();
+        return new Promise((resolve, reject) => {
+            const reqId = `chat-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+            let chatTimeoutId!: ReturnType<typeof setTimeout>;
+            const entry: PendingChatEntry = {
+                resolve: (text: string) => {
+                    clearTimeout(chatTimeoutId);
+                    resolve(text);
+                },
+                reject: (err: Error) => {
+                    clearTimeout(chatTimeoutId);
+                    reject(err);
+                },
+                chunks: []
+            };
+            chatTimeoutId = setTimeout(() => {
+                if (this.pendingChatHasEntry(entry)) {
+                    this.rejectPendingChatEntry(entry, new Error('OpenClaw 响应超时'));
+                }
+            }, 60000);
+            this.pendingChat.set(reqId, entry);
+
+            const userContent = messages.filter(m => m.role === 'user').map(m => m.content).join('\n');
+            const systemParts = messages.filter(m => m.role === 'system').map(m => m.content);
+            const messageText = systemParts.length > 0 ? `[Context]\n${systemParts.join('\n')}\n\n[User]\n${userContent}` : userContent;
+
+            this.ws!.send(JSON.stringify({
+                type: 'req',
+                id: reqId,
+                method: 'chat.send',
+                params: {
+                    sessionKey,
+                    message: messageText,
+                    idempotencyKey: reqId
+                }
+            }));
+        });
+    }
+
+    private extractChatMessageText(m: unknown): string {
+        if (m == null) return '';
+        if (typeof m === 'string') return m;
+        if (typeof m !== 'object') return String(m);
+        const o = m as Record<string, unknown>;
+        if (typeof o.text === 'string') return o.text;
+        if (typeof o.outputText === 'string') return o.outputText;
+        if (typeof o.body === 'string') return o.body;
+        const content = o.content;
+        if (typeof content === 'string') return content;
+        // OpenAI-style: content: [{ type: 'text', text: '...' }]
+        if (Array.isArray(content)) {
+            const fromBlocks = content
+                .map((block: unknown) => {
+                    if (typeof block === 'string') return block;
+                    if (block && typeof block === 'object') {
+                        const b = block as Record<string, unknown>;
+                        if (typeof b.text === 'string') return b.text;
+                        if (typeof b.content === 'string') return b.content;
+                    }
+                    return '';
+                })
+                .join('');
+            if (fromBlocks.length > 0) return fromBlocks;
+        }
+        const parts = o.parts;
+        if (Array.isArray(parts)) {
+            return parts
+                .map((p: unknown) => {
+                    if (p && typeof p === 'object') {
+                        const q = p as Record<string, unknown>;
+                        if (typeof q.text === 'string') return q.text;
+                    }
+                    return '';
+                })
+                .join('');
+        }
+        return '';
+    }
+
+    private parseCodeBlocksFromContent(content: string): ChatResponse['codeBlocks'] {
+        const blocks: ChatResponse['codeBlocks'] = [];
+        const re = /```(\w*)\n([\s\S]*?)```/g;
+        let m: RegExpExecArray | null;
+        while ((m = re.exec(content)) !== null) {
+            blocks.push({ language: m[1] || 'text', code: m[2].trim() });
+        }
+        return blocks;
+    }
+
+    async sendAutocompleteRequest(request: AutocompleteRequest): Promise<AutocompleteResponse> {
+        if (!this.isConnected) {
+            throw new Error('Not connected to OpenClaw');
+        }
+
+        return new Promise((resolve, reject) => {
+            const requestId = Math.random().toString(36).substr(2, 9);
+            const timeout = setTimeout(() => {
+                reject(new Error('Autocomplete timeout'));
+            }, request.timeout);
+
+            const messageHandler = (data: string) => {
+                try {
+                    const response = JSON.parse(data);
+                    if (response.requestId === requestId) {
+                        clearTimeout(timeout);
+                        this.ws?.off('message', messageHandler);
+                        
+                        if (response.error) {
+                            reject(new Error(response.error));
+                        } else {
+                            resolve(response as AutocompleteResponse);
+                        }
+                    }
+                } catch (error) {
+                    console.error('Failed to parse WebSocket message:', error);
+                }
+            };
+
+            this.ws?.on('message', messageHandler);
+            this.ws?.send(JSON.stringify({
+                type: 'autocomplete',
+                requestId,
+                ...request
+            }));
+        });
+    }
+
+    async testConnection(): Promise<boolean> {
+        try {
+            const body = {
+                model: 'openclaw:main',
+                messages: [{ role: 'user', content: 'ping' }],
+                max_tokens: 10
+            };
+            await this.makeHttpRequest('/v1/chat/completions', 'POST', body, 10000);
+            this.httpAvailable = true;
+            return true;
+        } catch (error: any) {
+            const msg = error?.message || String(error);
+            if (msg.includes('404')) {
+                console.warn('Connection test: /v1/chat/completions not found (404). Enable gateway.http.endpoints.chatCompletions for HTTP chat, or use Connect for WebSocket.');
+            } else {
+                console.error('Connection test failed:', error);
+            }
+            this.httpAvailable = false;
+            return false;
+        }
+    }
+
+    private async makeHttpRequest(endpoint: string, method: string, body?: any, timeoutMs = 5000): Promise<any> {
+        const url = `${this.httpBaseUrl}${endpoint}`;
+        const headers: Record<string, string> = {
+            'Content-Type': 'application/json'
+        };
+
+        const apiKey = this.configManager.get('apiKey');
+        if (apiKey) {
+            headers['Authorization'] = `Bearer ${apiKey}`;
+        }
+
+        const ctrl = new AbortController();
+        const id = setTimeout(() => ctrl.abort(), timeoutMs);
+
+        const options: RequestInit = {
+            method,
+            headers,
+            signal: ctrl.signal
+        };
+
+        if (body) {
+            options.body = JSON.stringify(body);
+        }
+
+        try {
+            const response = await fetch(url, options);
+            clearTimeout(id);
+            const contentType = response.headers.get('content-type') || '';
+            const bodyText = await response.text();
+            if (!response.ok) {
+                let detail = response.statusText;
+                try {
+                    if (contentType.includes('application/json') && bodyText) {
+                        const j = JSON.parse(bodyText);
+                        detail = j.error?.message || j.message || j.error || detail;
+                    } else if (bodyText) {
+                        detail = bodyText.slice(0, 200);
+                    }
+                } catch (_) {}
+                throw new Error(`HTTP ${response.status}: ${detail}`);
+            }
+            if (!bodyText) return {};
+            try {
+                return JSON.parse(bodyText);
+            } catch {
+                throw new Error('Invalid JSON response from OpenClaw');
+            }
+        } catch (e: any) {
+            clearTimeout(id);
+            if (e?.name === 'AbortError') {
+                throw new Error('OpenClaw 响应超时，请检查服务状态');
+            }
+            throw e;
+        }
+    }
+
+    private handleWebSocketMessage(data: string): void {
+        try {
+            const message = JSON.parse(data);
+            console.log('Received WebSocket message:', message);
+            
+            // Handle different message types
+            switch (message.type) {
+                case 'pong':
+                    // Handle heartbeat response
+                    break;
+                case 'error':
+                    console.error('OpenClaw error:', message.error);
+                    break;
+                default:
+                    console.log('Unknown message type:', message.type);
+            }
+        } catch (error) {
+            console.error('Failed to parse WebSocket message:', error);
+        }
+    }
+
+    getConnectionStatus(): boolean {
+        return this.isConnected || this.httpAvailable;
+    }
+
+    /** Mark HTTP as available (e.g. after a successful chat). Used so chat works even when WS handshake is not done. */
+    setHttpAvailable(available: boolean): void {
+        this.httpAvailable = available;
+    }
+
+    getConfig(): { host: string; port: number; apiKey: string } {
+        return {
+            host: this.configManager.get('host'),
+            port: this.configManager.get('port'),
+            apiKey: this.configManager.get('apiKey') || ''
+        };
+    }
+}

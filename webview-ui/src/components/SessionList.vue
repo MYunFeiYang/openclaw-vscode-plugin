@@ -1,0 +1,76 @@
+<template>
+  <div class="session-list">
+    <div class="session-list-header">
+      <span>会话</span>
+      <el-button size="small" type="primary" text @click="chatStore.createNewSession()">
+        <el-icon><Plus /></el-icon>
+        新建
+      </el-button>
+    </div>
+    <el-scrollbar class="session-items">
+      <div
+        v-for="s in chatStore.sessions"
+        :key="s.id"
+        :class="['session-item', { active: currentSession?.id === s.id }]"
+        @click="chatStore.switchSession(s.id)"
+      >
+        <span class="session-title">{{ s.title || '新会话' }}</span>
+        <el-button size="small" text type="danger" @click.stop="chatStore.deleteSession(s.id)">
+          <el-icon><Delete /></el-icon>
+        </el-button>
+      </div>
+    </el-scrollbar>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { storeToRefs } from 'pinia'
+import { useChatStore } from '../stores/chat'
+
+const chatStore = useChatStore()
+const { currentSession } = storeToRefs(chatStore)
+</script>
+
+<style scoped>
+.session-list {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: var(--vscode-sideBar-background);
+}
+.session-list-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 12px;
+  border-bottom: 1px solid var(--vscode-panel-border);
+  color: var(--vscode-editor-foreground);
+}
+.session-items {
+  flex: 1;
+  padding: 8px 0;
+}
+.session-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  margin: 0 8px 4px;
+  border-radius: 6px;
+  cursor: pointer;
+  color: var(--vscode-editor-foreground);
+}
+.session-item:hover {
+  background: var(--vscode-list-hoverBackground);
+}
+.session-item.active {
+  background: var(--vscode-list-activeSelectionBackground);
+}
+.session-title {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+</style>

@@ -1,0 +1,165 @@
+{
+  "name": "openclaw-vscode",
+  "displayName": "OpenClaw AI Assistant",
+  "description": "VSCode plugin for OpenClaw AI coding assistant with Cursor-style interactions",
+  "version": "0.1.0",
+  "publisher": "openclaw",
+  "engines": {
+    "vscode": "^1.74.0"
+  },
+  "categories": [
+    "Other",
+    "Machine Learning"
+  ],
+  "keywords": [
+    "ai",
+    "openclaw",
+    "coding assistant",
+    "autocomplete",
+    "chat"
+  ],
+  "activationEvents": [
+    "onStartupFinished",
+    "onCommand:openclawNode.connect",
+    "onCommand:openclawNode.disconnect",
+    "onCommand:openclawNode.showChat",
+    "onCommand:openclawNode.statusBarClick",
+    "onCommand:openclawNode.toggleAutocomplete",
+    "onCommand:openclawNode.newChatSession",
+    "onView:openclawNode.sidebar"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "openclawNode.connect",
+        "title": "Connect to OpenClaw"
+      },
+      {
+        "command": "openclawNode.disconnect",
+        "title": "Disconnect from OpenClaw"
+      },
+      {
+        "command": "openclawNode.showChat",
+        "title": "Open OpenClaw Chat"
+      },
+      {
+        "command": "openclawNode.toggleAutocomplete",
+        "title": "Toggle Autocomplete"
+      },
+      {
+        "command": "openclawNode.statusBarClick",
+        "title": "OpenClaw"
+      },
+      {
+        "command": "openclawNode.newChatSession",
+        "title": "OpenClaw: New Chat Session (Gateway)"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "openclawNode",
+          "title": "OpenClaw",
+          "icon": "resources/openclaw.svg"
+        }
+      ]
+    },
+    "views": {
+      "openclawNode": [
+        {
+          "id": "openclawNode.sidebar",
+          "name": "OpenClaw"
+        }
+      ]
+    },
+    "menus": {
+      "view/title": [
+        {
+          "command": "openclawNode.connect",
+          "when": "view == openclawNode.sidebar",
+          "group": "navigation"
+        },
+        {
+          "command": "openclawNode.disconnect",
+          "when": "view == openclawNode.sidebar",
+          "group": "navigation"
+        },
+        {
+          "command": "openclawNode.showChat",
+          "when": "view == openclawNode.sidebar",
+          "group": "navigation"
+        },
+        {
+          "command": "openclawNode.newChatSession",
+          "when": "view == openclawNode.sidebar",
+          "group": "navigation"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "OpenClaw",
+      "properties": {
+        "openclaw.host": {
+          "type": "string",
+          "default": "200.200.15.19",
+          "description": "OpenClaw Gateway host"
+        },
+        "openclaw.port": {
+          "type": "number",
+          "default": 18789,
+          "description": "OpenClaw Gateway port"
+        },
+        "openclaw.apiKey": {
+          "type": "string",
+          "default": "c5ade0dfe235f65bd6388f6c9378cb6abc104a4f534c21a5",
+          "description": "OpenClaw Gateway token (auth)"
+        },
+        "openclaw.temperature": {
+          "type": "number",
+          "default": 0.2,
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Model temperature for code generation"
+        },
+        "openclaw.maxContextLength": {
+          "type": "number",
+          "default": 4096,
+          "description": "Maximum context length"
+        },
+        "openclaw.enableAutocomplete": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable real-time code autocomplete"
+        },
+        "openclaw.autocompleteDelay": {
+          "type": "number",
+          "default": 300,
+          "description": "Autocomplete request delay in milliseconds"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile && npm run build:webview",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "pretest": "npm run compile && npm run lint",
+    "lint": "eslint src --ext ts",
+    "test": "node ./out/test/runTest.js",
+    "build:webview": "cd webview-ui && npm run build",
+    "install:webview": "cd webview-ui && npm install"
+  },
+  "devDependencies": {
+    "@types/vscode": "^1.74.0",
+    "@types/node": "16.x",
+    "@types/ws": "^8.5.10",
+    "@typescript-eslint/eslint-plugin": "^5.45.0",
+    "@typescript-eslint/parser": "^5.45.0",
+    "eslint": "^8.28.0",
+    "typescript": "^4.9.4"
+  },
+  "dependencies": {
+    "ws": "^8.13.0"
+  }
+}

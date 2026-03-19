@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+webview-ui/node_modules/
+
+# Build outputs
+out/
+webview-ui/dist/
+
+# Packaged extension
+*.vsix
+
+# OS / editor
+.DS_Store
+Thumbs.db
+*.log
+*.tsbuildinfo
+
+# Local / secrets (never commit)
+.env
+.env.*
+*.pem
+openclaw-device-key.json
+
+# Test / coverage
+coverage/
+.nyc_output/
+.vscode-test/
