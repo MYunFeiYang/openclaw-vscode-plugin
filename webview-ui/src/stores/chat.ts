@@ -3,6 +3,7 @@ import { ref } from 'vue'
 import { Message, Session, ChatResponse, CodeBlock } from '../types'
 import { sendMessage, onMessage } from '../utils/vscode'
 import { ElMessage } from '../utils/el-message-dismiss'
+import { formatSessionListTitle } from '../utils/sessionDisplay'
 
 export type MainTab = 'sessions' | 'chat' | 'settings'
 
@@ -23,20 +24,22 @@ export const useChatStore = defineStore('chat', () => {
     key: string
     title?: string
     updatedAt?: string
+    canDelete?: boolean
   }): Session {
     return {
       id: row.key,
       gatewaySessionKey: row.key,
-      title: row.title || row.key.slice(0, 40) + (row.key.length > 40 ? '…' : ''),
+      title: formatSessionListTitle(row),
       messages: [],
       createdAt: new Date(),
       updatedAt: row.updatedAt ? new Date(row.updatedAt) : new Date(),
-      historyLoaded: false
+      historyLoaded: false,
+      canDelete: row.canDelete === true
     }
   }
 
   function applyGatewaySessionList(
-    rows: Array<{ key: string; title?: string; updatedAt?: string }>,
+    rows: Array<{ key: string; title?: string; updatedAt?: string; canDelete?: boolean }>,
     preferKey?: string | null
   ) {
     let rowsIn = rows
@@ -44,7 +47,7 @@ export const useChatStore = defineStore('chat', () => {
       preferKey != null && String(preferKey).length > 0 ? String(preferKey) : ''
     if (want && !rowsIn.some((r) => r.key === want)) {
       rowsIn = [
-        { key: want, title: '新会话', updatedAt: new Date().toISOString() },
+        { key: want, title: '新会话', updatedAt: new Date().toISOString(), canDelete: false },
         ...rowsIn
       ]
     }
@@ -346,6 +349,10 @@ export const useChatStore = defineStore('chat', () => {
   async function deleteSession(sessionId: string) {
     const s = sessions.value.find((x) => x.id === sessionId)
     if (!s) return
+    if (!s.canDelete) {
+      ElMessage.warning('仅本扩展创建的会话可从侧栏删除（其它会话请在 Web / CLI 等端管理）。')
+      return
+    }
     sendMessage('deleteGatewaySession', { gatewaySessionKey: s.gatewaySessionKey })
   }
 

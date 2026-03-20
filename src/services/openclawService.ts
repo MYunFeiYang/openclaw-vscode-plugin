@@ -70,6 +70,9 @@ export interface AutocompleteResponse {
 const PLUGIN_SESSION_KEY_STATE = 'openclaw.pluginSessionKey';
 /** 侧栏上次选中的 Gateway 会话（同步后默认选中） */
 const LAST_UI_GATEWAY_SESSION_KEY = 'openclaw.lastUiGatewaySessionKey';
+/** 由本扩展 `allocatePluginSessionKey` 分配过的 session key（可侧栏删除）；非此集合且非本地 fallback 的会话不可删 */
+const EXTENSION_CREATED_SESSION_KEYS_STATE = 'openclaw.extensionCreatedSessionKeys';
+const EXTENSION_CREATED_SESSION_KEYS_MAX = 200;
 
 export type ChatStreamActivity = {
     kind: 'tool' | 'lifecycle' | 'chat' | 'session.tool';
@@ -121,10 +124,49 @@ export class OpenClawService {
      *（见 openclaw `server-chat.ts`：`broadcastToConnIds("session.tool", …, sessionEventSubscribers.getAll())`）。
      */
     private sessionEventsSubscribed = false;
+    /** 本扩展创建的会话 key（持久化），与 `isLocalFallbackSessionKey` 一并决定侧栏是否可删 */
+    private extensionCreatedSessionKeys: string[] = [];
 
     constructor(private configManager: ConfigManager) {
+        const stored = this.configManager.getGlobalState<unknown>(EXTENSION_CREATED_SESSION_KEYS_STATE);
+        if (Array.isArray(stored)) {
+            this.extensionCreatedSessionKeys = stored.filter(
+                (x): x is string => typeof x === 'string' && x.trim().length > 0
+            );
+        }
         this.updateUrls();
         this.configManager.onConfigChanged(() => this.updateUrls());
+    }
+
+    /**
+     * 侧栏是否显示删除：仅本扩展分配过的 key，或本地 fallback `openclaw-vscode-*`。
+     * 来自 Gateway 其它端 / 默认 `main` 等不在此列则不可删。
+     */
+    canDeleteSessionFromSidebar(sessionKey: string): boolean {
+        const k = String(sessionKey).trim();
+        if (!k) return false;
+        if (this.isLocalFallbackSessionKey(k)) return true;
+        return this.extensionCreatedSessionKeys.includes(k);
+    }
+
+    private async rememberExtensionCreatedSession(sessionKey: string): Promise<void> {
+        const k = String(sessionKey).trim();
+        if (!k) return;
+        if (this.extensionCreatedSessionKeys.includes(k)) return;
+        this.extensionCreatedSessionKeys.push(k);
+        while (this.extensionCreatedSessionKeys.length > EXTENSION_CREATED_SESSION_KEYS_MAX) {
+            this.extensionCreatedSessionKeys.shift();
+        }
+        await this.configManager.setGlobalState(EXTENSION_CREATED_SESSION_KEYS_STATE, this.extensionCreatedSessionKeys);
+    }
+
+    private async forgetExtensionCreatedSession(sessionKey: string): Promise<void> {
+        const k = String(sessionKey).trim();
+        if (!k) return;
+        const next = this.extensionCreatedSessionKeys.filter((x) => x !== k);
+        if (next.length === this.extensionCreatedSessionKeys.length) return;
+        this.extensionCreatedSessionKeys = next;
+        await this.configManager.setGlobalState(EXTENSION_CREATED_SESSION_KEYS_STATE, this.extensionCreatedSessionKeys);
     }
 
     private updateUrls() {
@@ -941,6 +983,9 @@ export class OpenClawService {
      * 从 Gateway 删除会话；若为本扩展本地占位 key，或 RPC 报「不存在」，不抛错并清理 `pluginSessionKey`（若一致）。
      */
     async deleteSessionOnGateway(sessionKey: string): Promise<void> {
+        if (!this.canDeleteSessionFromSidebar(sessionKey)) {
+            throw new Error('仅可删除由本扩展创建的会话（其它来源请在 Web / CLI 等端管理）。');
+        }
         const clearPluginIfMatch = async () => {
             if (this.pluginSessionKey === sessionKey) {
                 await this.resetPluginChatSession();
@@ -949,6 +994,7 @@ export class OpenClawService {
 
         if (this.isLocalFallbackSessionKey(sessionKey)) {
             await clearPluginIfMatch();
+            await this.forgetExtensionCreatedSession(sessionKey);
             console.log('OpenClaw: 本地占位会话，跳过 Gateway sessions.delete:', sessionKey);
             return;
         }
@@ -959,12 +1005,14 @@ export class OpenClawService {
             try {
                 await this.sendGatewayRpc('sessions.delete', params as Record<string, unknown>);
                 await clearPluginIfMatch();
+                await this.forgetExtensionCreatedSession(sessionKey);
                 return;
             } catch (e) {
                 lastErr = e instanceof Error ? e : new Error(String(e));
                 if (this.isIgnorableSessionDeleteError(lastErr)) {
                     console.warn('OpenClaw: sessions.delete 视为已清理（服务端无此会话）:', lastErr.message);
                     await clearPluginIfMatch();
+                    await this.forgetExtensionCreatedSession(sessionKey);
                     return;
                 }
             }
@@ -980,7 +1028,7 @@ export class OpenClawService {
 
     /**
      * 分配插件当前专用 sessionKey：`sessions.create`（及 displayName 回退）→ 本地 fallback。
-     * 连接后 hello-ok 首次与会话侧栏「新建」共用此逻辑；结果写入 `pluginSessionKey` 与 globalState。
+     * 侧栏「新建」、以及 **`ensurePluginSessionKey` 在 Gateway 尚无可用会话（列表空或 list 失败）时** 使用；结果写入 `pluginSessionKey` 与 globalState。
      */
     private async allocatePluginSessionKey(label: string): Promise<string> {
         try {
@@ -991,6 +1039,7 @@ export class OpenClawService {
             if (created) {
                 this.pluginSessionKey = created;
                 await this.configManager.setGlobalState(PLUGIN_SESSION_KEY_STATE, created);
+                await this.rememberExtensionCreatedSession(created);
                 console.log('OpenClaw: allocatePluginSessionKey (sessions.create):', created);
                 return created;
             }
@@ -1002,6 +1051,7 @@ export class OpenClawService {
                 if (created) {
                     this.pluginSessionKey = created;
                     await this.configManager.setGlobalState(PLUGIN_SESSION_KEY_STATE, created);
+                    await this.rememberExtensionCreatedSession(created);
                     console.log('OpenClaw: allocatePluginSessionKey (sessions.create displayName):', created);
                     return created;
                 }
@@ -1025,6 +1075,7 @@ export class OpenClawService {
         const fallback = `openclaw-vscode-${crypto.randomBytes(8).toString('hex')}`;
         this.pluginSessionKey = fallback;
         await this.configManager.setGlobalState(PLUGIN_SESSION_KEY_STATE, fallback);
+        await this.rememberExtensionCreatedSession(fallback);
         console.warn(
             'OpenClaw: 已生成本地 sessionKey（非 main）。若 chat.send 失败，请升级含 sessions.create 的 Gateway。',
             fallback
@@ -1032,12 +1083,33 @@ export class OpenClawService {
         return fallback;
     }
 
+    /**
+     * 保证有可用的 `sessionKey` 供未显式指定会话的 `chat.send` 使用。
+     * 已有内存/持久化 key 则直接复用；**否则先 `sessions.list`**，按侧栏相同规则选一条已有会话，
+     * 避免 Gateway 上已有会话时每次连接都 `sessions.create`。
+     * 仅当列表为空或拉取失败时才 `allocatePluginSessionKey`（新建或本地 fallback）。
+     */
     private async ensurePluginSessionKey(): Promise<string> {
         if (this.pluginSessionKey) return this.pluginSessionKey;
         const stored = this.configManager.getGlobalState<string>(PLUGIN_SESSION_KEY_STATE);
         if (stored) {
             this.pluginSessionKey = stored;
             return stored;
+        }
+        try {
+            const raw = await this.listGatewaySessions();
+            const sorted = sortGatewaySessionsByRecency(raw.sessions);
+            const keys = new Set(sorted.map((s) => s.key));
+            const prefer =
+                this.resolvePreferredSessionKey(keys, raw.activeSessionKey) ?? sorted[0]?.key;
+            if (prefer) {
+                this.pluginSessionKey = prefer;
+                await this.configManager.setGlobalState(PLUGIN_SESSION_KEY_STATE, prefer);
+                console.log('OpenClaw: ensurePluginSessionKey 复用已有会话（未新建）:', prefer);
+                return prefer;
+            }
+        } catch (e) {
+            console.warn('OpenClaw: ensurePluginSessionKey 拉取 sessions.list 失败，将尝试新建:', e);
         }
         return this.allocatePluginSessionKey('OpenClaw VS Code');
     }

@@ -312,6 +312,38 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
         });
     }
 
+    /**
+     * 侧栏列表行：附带 `canDelete`（仅本扩展创建或本地 fallback key 为 true）。
+     * 若 `preferKey` 不在 Gateway 返回的列表中，前置占位行，避免 Webview 自行推断可删性。
+     */
+    private mapSessionsPayloadForWebview(
+        sorted: ReadonlyArray<{ key: string; title?: string; updatedAt?: string }>,
+        preferKey?: string | null
+    ): Array<{ key: string; title?: string; updatedAt?: string; canDelete: boolean }> {
+        const oc = this.openClawService;
+        const pref =
+            preferKey != null && String(preferKey).trim().length > 0 ? String(preferKey).trim() : '';
+        const keys = new Set(sorted.map((s) => s.key));
+        const rows = sorted.map((s) => ({
+            key: s.key,
+            title: s.title,
+            updatedAt: s.updatedAt,
+            canDelete: oc.canDeleteSessionFromSidebar(s.key)
+        }));
+        if (pref && !keys.has(pref)) {
+            return [
+                {
+                    key: pref,
+                    title: '新会话',
+                    updatedAt: new Date().toISOString(),
+                    canDelete: oc.canDeleteSessionFromSidebar(pref)
+                },
+                ...rows
+            ];
+        }
+        return rows;
+    }
+
     private async handleSyncGatewaySessions(): Promise<void> {
         try {
             if (!this.openClawService.getConnectionStatus()) {
@@ -329,11 +361,7 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
             }
             this.post({
                 type: 'gatewaySessionsRestored',
-                sessions: sorted.map((s) => ({
-                    key: s.key,
-                    title: s.title,
-                    updatedAt: s.updatedAt
-                })),
+                sessions: this.mapSessionsPayloadForWebview(sorted, preferKey),
                 ...(preferKey != null && preferKey !== '' ? { preferSessionKey: preferKey } : {})
             });
         } catch (e) {
@@ -404,6 +432,14 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
         if (!gatewaySessionKey) {
             return;
         }
+        if (!this.openClawService.canDeleteSessionFromSidebar(gatewaySessionKey)) {
+            this.post({
+                type: 'gatewaySessionDeleted',
+                gatewaySessionKey,
+                error: '仅可删除由本扩展创建的会话（其它来源请在 Web / CLI 等端管理）。'
+            });
+            return;
+        }
         try {
             if (!this.openClawService.getConnectionStatus()) {
                 this.post({
@@ -421,11 +457,7 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
             }
             this.post({
                 type: 'gatewaySessionsRestored',
-                sessions: sorted.map((s) => ({
-                    key: s.key,
-                    title: s.title,
-                    updatedAt: s.updatedAt
-                })),
+                sessions: this.mapSessionsPayloadForWebview(sorted, preferKey),
                 ...(preferKey != null && preferKey !== '' ? { preferSessionKey: preferKey } : {})
             });
         } catch (e) {
@@ -469,11 +501,7 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
         void this.openClawService.rememberGatewaySessionSelection(key);
         this.post({
             type: 'gatewaySessionsRestored',
-            sessions: sorted.map((s) => ({
-                key: s.key,
-                title: s.title,
-                updatedAt: s.updatedAt
-            })),
+            sessions: this.mapSessionsPayloadForWebview(sorted, key),
             preferSessionKey: key
         });
     }

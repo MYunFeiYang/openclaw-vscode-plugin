@@ -29,7 +29,13 @@
         "
       >
         <span class="session-title">{{ s.title || '新会话' }}</span>
-        <el-button size="small" text type="danger" @click.stop="chatStore.deleteSession(s.id)">
+        <el-button
+          v-if="s.canDelete === true"
+          size="small"
+          text
+          type="danger"
+          @click.stop="chatStore.deleteSession(s.id)"
+        >
           <el-icon><Delete /></el-icon>
         </el-button>
       </div>
@@ -38,6 +44,7 @@
 </template>
 
 <script setup lang="ts">
+import { Delete } from '@element-plus/icons-vue'
 import { storeToRefs } from 'pinia'
 import { useChatStore } from '../stores/chat'
 

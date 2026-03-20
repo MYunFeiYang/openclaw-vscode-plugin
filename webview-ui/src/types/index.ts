@@ -34,6 +34,8 @@ export interface Session {
   updatedAt: Date
   /** 是否已从 Gateway 拉过 chat.history */
   historyLoaded?: boolean
+  /** 仅扩展创建或白名单内的会话可从侧栏删除（由扩展下发） */
+  canDelete?: boolean
 }
 
 export interface ChatRequest {
@@ -69,7 +71,7 @@ export interface VSCodeMessage {
   /** Extension → webview: switch main UI tab */
   tab?: 'sessions' | 'chat' | 'settings'
   /** Gateway sync: session rows */
-  sessions?: Array<{ key: string; title?: string; updatedAt?: string }>
+  sessions?: Array<{ key: string; title?: string; updatedAt?: string; canDelete?: boolean }>
   error?: string
   preferSessionKey?: string | null
   gatewaySessionKey?: string

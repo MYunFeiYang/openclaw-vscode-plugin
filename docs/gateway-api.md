@@ -31,8 +31,8 @@
 | 会话事件（工具过程） | `sessions.subscribe` / `sessions.unsubscribe`（`req`） | 连接成功后订阅，**否则收不到 Gateway 镜像的 `session.tool`**；断开时取消订阅 |
 | 会话列表 | `sessions.list`（`req`） | 解析返回中的 `key` / `sessionKey`、`title` / `label`、`updatedAt` 等（实现见 `gatewaySessions.ts`） |
 | 历史 | `chat.history`（`req`） | `sessionKey` + 可选 `limit`；失败时回退 **`sessions.preview`** |
-| 新建会话 | `sessions.create`（`req`） | 与连接后首次会话 **同一实现**（`allocatePluginSessionKey`）：`params: { label }`；侧栏「新建」会先 `reset` 再分配。返回的 **`key`** 即 `sessionKey` |
-| 删除会话 | `sessions.delete`（`req`） | `sessionKey`（或兼容字段名，见 `openclawService`）。**本地占位** `openclaw-vscode-<16位hex>` 不调用 RPC；若 RPC 报「会话不存在」亦视为成功并刷新列表。 |
+| 新建会话 | `sessions.create`（`req`） | **`allocatePluginSessionKey`**（`params: { label }` / `displayName` 回退等）：侧栏「新建」会先 `reset` 再调用；**连接后**若尚无持久化 `pluginSessionKey`，扩展会先 **`sessions.list`** 按与侧栏相同规则**复用已有会话**，**不会**在已有会话时自动 create；仅列表空或 list 失败时才 `sessions.create`。返回的 **`key`** 即 `sessionKey` |
+| 删除会话 | `sessions.delete`（`req`） | `sessionKey`（或兼容字段名，见 `openclawService`）。**本地占位** `openclaw-vscode-<16位hex>` 不调用 RPC；若 RPC 报「会话不存在」亦视为成功并刷新列表。**侧栏删除**仅限本扩展创建过的 key（持久化 **`openclaw.extensionCreatedSessionKeys`** + 上述 fallback 模式）；其它 Gateway 会话不可从 VS Code 侧栏删。 |
 | 会话（兼容） | — | 若 Gateway **未实现** `sessions.create`（或错误文案被识别为「方法不存在」），扩展会生成本地 **`openclaw-vscode-<hex>`** 占位；**多数正式 Gateway 不会接受该 key**，`chat.send` 可能失败。**请升级**至官方 [`server-methods-list.ts`](https://github.com/openclaw/openclaw/blob/main/src/gateway/server-methods-list.ts) 中含 **`sessions.create`** 的版本。 |
 | 发消息 | `chat.send`（`req`） | `sessionKey`, `message`, `idempotencyKey` |
 | 收回复 | `event: "chat"` | **`payload.state === "final"`** 时从 `payload.message` 取正文；代码中对 `agent`、`session.message` 等有兜底解析 |

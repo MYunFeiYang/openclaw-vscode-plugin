@@ -5,7 +5,7 @@ VSCode 插件：连接远程 OpenClaw 服务，提供 Cursor 风格的 AI 对话
 ## 功能
 
 - **右侧主界面 + 左侧活动栏图标**：主 UI 在 **辅助侧栏 / Secondary Side Bar**（`viewsContainers.secondarySidebar`），内含 **「会话」|「聊天」|「设置」** 三个标签页。**设置** 中可改 **Host / Port / Token**，**测试连接**（与「连接」相同 WebSocket 握手，不必先保存）与 **保存到设置**（写入 `openclaw.*` 用户配置）。因辅助侧栏**不会**出现在左侧活动栏，另在 **活动栏** 增加同名图标容器（`openclawNodeActivity`），树中一项 **「在右侧打开 OpenClaw」** 可聚焦右侧视图。需 **VS Code ≥ 1.93**（或支持该能力的 Cursor 版本）。
-- **会话以 OpenClaw Gateway 为准**：列表来自 **`sessions.list`**，消息历史来自 **`chat.history`**（失败时尝试 **`sessions.preview`**）；发消息使用当前会话的 **`sessionKey`** 调用 **`chat.send`**。断开连接后侧栏列表会清空，Gateway 上数据仍在。新建/删除会话分别走 **`sessions.create`** / **`sessions.delete`**。同步后会 **默认选中上次在侧栏选的会话**（全局记住）；若无记录则尽量用 Gateway 返回的当前会话字段，否则用插件历史 **`sessionKey`**，再否则选 **最近更新** 的会话。
+- **会话以 OpenClaw Gateway 为准**：列表来自 **`sessions.list`**，消息历史来自 **`chat.history`**（失败时尝试 **`sessions.preview`**）；发消息使用当前会话的 **`sessionKey`** 调用 **`chat.send`**。断开连接后侧栏列表会清空，Gateway 上数据仍在。新建/删除会话分别走 **`sessions.create`** / **`sessions.delete`**。**侧栏仅允许删除由本扩展创建的会话**（含本地 fallback `openclaw-vscode-<16位hex>`）：扩展在分配/新建会话时把 key 记入全局状态 **`openclaw.extensionCreatedSessionKeys`**（有上限，见 `openclawService`）；其它来源（如 Web / CLI 的 `main` 等）不可从侧栏删除，需在对应端管理。侧栏标题带 **时间与 key 尾缀** 便于区分多条会话。
 - **实时补全**：基于 WebSocket 的 Inline 代码补全，可配置节流
 - **连接配置**：默认 **`127.0.0.1:18789`**，并带 **默认 Token**（与仓库 `package.json` 中 `openclaw.apiKey` 一致，可按环境在「设置」或 `settings.json` 覆盖）。亦可改 **设置 → OpenClaw** 中的 `openclaw.host` / `openclaw.port` / `openclaw.apiKey`
 
@@ -108,7 +108,7 @@ npm run pack              # 等价于 vsce 执行一次 vscode:prepublish（comp
 
 ### 连接成功后的会话与聊天
 
-- **`sessions.create`**（若 Gateway 支持）：hello-ok 后 **`ensurePluginSessionKey`** 与侧栏「新建会话」**共用**同一套 **`allocatePluginSessionKey`**（`label` / `displayName` 回退、再本地 fallback）。侧栏「新建」会先 **`resetPluginChatSession`** 再分配，避免沿用旧缓存。响应中的 **`key`** 持久化为插件专用会话（**非 `main`**）。若 Gateway 无此方法，则生成本地 **`openclaw-vscode-<hex>`**。
+- **hello-ok 后 `ensurePluginSessionKey`**：若已有持久化的 **`openclaw.pluginSessionKey`**（或内存中的当前 key），直接复用。若**没有**（例如首次连接或已清空该状态），则先 **`sessions.list`**，按与侧栏同步相同的优先级选用已有会话（**`openclaw.lastUiGatewaySessionKey`** → Gateway 的 active → 列表最近更新项等），**不会**在已有会话时无故新建。仅当列表**为空**或 list **失败**时，才走 **`allocatePluginSessionKey`**（**`sessions.create`** 的 `label` / `displayName` 回退、再本地 **`openclaw-vscode-<hex>`** fallback）。侧栏「新建会话」会先 **`resetPluginChatSession`** 再 **`allocatePluginSessionKey`**，与上述「连接后补 key」区分开。
 - **`chat.send`**：`sessionKey`、`message`、`idempotencyKey`（与本次 `req` 的 `id` 一致即可）。侧效应方法需 idempotency，与官方一致。
 - **收稿**：优先等待 **`event: "chat"`** 且 **`payload.state === "final"`**，从 `payload.message` 解析正文（并兼容 `agent` / `session.message` 等兜底）。**聊天不经过 HTTP**。
 
