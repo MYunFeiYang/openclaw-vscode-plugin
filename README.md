@@ -6,6 +6,7 @@ VSCode 插件：连接远程 OpenClaw 服务，提供 Cursor 风格的 AI 对话
 
 - **右侧主界面 + 左侧活动栏图标**：主 UI 在 **辅助侧栏 / Secondary Side Bar**（`viewsContainers.secondarySidebar`），内含 **「会话」|「聊天」|「设置」** 三个标签页。**设置** 中可改 **Host / Port / Token**，**测试连接**（与「连接」相同 WebSocket 握手，不必先保存）与 **保存到设置**（写入 `openclaw.*` 用户配置）。因辅助侧栏**不会**出现在左侧活动栏，另在 **活动栏** 增加同名图标容器（`openclawNodeActivity`），树中一项 **「在右侧打开 OpenClaw」** 可聚焦右侧视图。需 **VS Code ≥ 1.93**（或支持该能力的 Cursor 版本）。
 - **会话以 OpenClaw Gateway 为准**：列表来自 **`sessions.list`**，消息历史来自 **`chat.history`**（失败时尝试 **`sessions.preview`**）；发消息使用当前会话的 **`sessionKey`** 调用 **`chat.send`**。断开连接后侧栏列表会清空，Gateway 上数据仍在。新建/删除会话分别走 **`sessions.create`** / **`sessions.delete`**。**侧栏仅允许删除由本扩展创建的会话**（含本地 fallback `openclaw-vscode-<16位hex>`）：扩展在分配/新建会话时把 key 记入全局状态 **`openclaw.extensionCreatedSessionKeys`**（有上限，见 `openclawService`）；其它来源（如 Web / CLI 的 `main` 等）不可从侧栏删除，需在对应端管理。侧栏会话名：按对话内容做 **抽取式总结**（首末轮用户问题 + 首条助手摘要等，见 `sessionSummaryLabel.ts`），写入 **`openclaw.sessionSummaryLabels`** 持久化，并在连接 Gateway 时尽力 **`sessions.patch`** 同步 **`label`**；列表同步时带 **`includeDerivedTitles`** / **`includeLastMessage`**（若 Gateway 支持）以利用服务端推导标题。
+- **Agent / Plan 模式**：聊天页头 **Agent / Plan** 分段切换（写入 **`openclaw.chatPlanMode`** globalState，仅表示是否 Plan；**Agent** 为默认对话模式）。选 **Plan** 后，本条 `chat.send` 会注入计划向 system 说明。**尚未执行/取消当前计划时**再发 Plan 消息 → 自动按 **「修订当前草案」** 注入指令，并**覆盖**同一份待执行文件；**执行计划或取消后**再发 → **新建**文件。新文件名形如 **`plan-{摘要}-yyMMdd-HHmm-{6位指纹}.md`**（摘要最多约 36 字；时间不含秒；指纹为会话短后缀，旧版 14 位文件仍会在本会话下列出）。**不会自动抢占编辑区**；有待执行计划时，输入框上方先显示 **「查看计划」** 与 **「放弃计划」**（不执行、收起待办，与标题栏「取消计划编辑」一致）；点过查看后主按钮变为 **「执行计划」**，仍可 **「放弃计划」**。亦可使用 OpenClaw 视图**标题栏**的运行图标（与命令 **`OpenClaw: 执行计划（从编辑区）`** 相同）。**「查看计划」** 在多条历史文件时可能 QuickPick；命令 **`OpenClaw: 查看计划（.openclawPlan）`** 可列出工作区内全部计划。**执行计划**始终针对**当前待执行**那一份。若不想提交到仓库，可在 `.gitignore` 中加入 `.openclawPlan/`。
 - **实时补全**：基于 WebSocket 的 Inline 代码补全，可配置节流
 - **连接配置**：默认 **`127.0.0.1:18789`**，并带 **默认 Token**（与仓库 `package.json` 中 `openclaw.apiKey` 一致，可按环境在「设置」或 `settings.json` 覆盖）。亦可改 **设置 → OpenClaw** 中的 `openclaw.host` / `openclaw.port` / `openclaw.apiKey`
 
@@ -48,8 +49,10 @@ npm run pack              # 等价于 vsce 执行一次 vscode:prepublish（comp
 
 说明：
 
-- **`npm run pack`** 会先执行 `scripts/set-pack-version.mjs`，把 `package.json` 的 **`version` 写成当前时间戳**（形如 `0.1.0-20260318153045`，满足 semver），再调用 `vsce package`。打包后若不想提交该版本号，请自行 `git checkout package.json` 或改回。
-- **不要**在 `npm run pack` 前再手动跑一遍 `npm run vscode:prepublish`：`vsce` 自己会执行，跑两次可能清空 `webview-ui/dist` 导致打包报错。
+- **`npm run pack`** 会先通过 npm **`prepack`** 删除仓库根目录下旧的 **`*.vsix`**（脚本：`npm run clean:vsix`），再打新包，避免堆积。
+- **`npm run pack`** 还会执行 `scripts/set-pack-version.mjs`，把 `package.json` 的 **`version` 写成当前时间戳**（形如 `0.1.0-20260318153045`，满足 semver），再调用 `vsce package`。打包后若不想提交该版本号，请自行 `git checkout package.json` 或改回。
+- **不要**在 `npm run pack` 前再手动跑一遍 `npm run vscode:prepublish`：`vsce package` 自己会执行，重复跑会多做一遍完整编译与 Webview 构建。
+- 需要全量清理产物时：**`npm run clean`**（`*.vsix` + `out/` + `webview-ui/dist`）；只删 VSIX：**`npm run clean:vsix`**。
 - 发布到 Marketplace 前建议补 **`LICENSE`** 并从 `pack` 脚本里去掉 `--skip-license`（当前为本地打包方便）。
 - 若尚未配置远程仓库，`package.json` 里也没有 `repository`，`pack` 已带 `--allow-missing-repository --no-rewrite-relative-links`，避免 README 里相对链接触发 vsce 报错。
 - **F5 调试正常、安装 VSIX 后侧边栏报 “no data provider”**：多半是打包结果里缺运行时依赖 `ws`，扩展在加载阶段就失败了。源码已改为**仅在 Connect 时**再加载 `ws`，保证 `activate` 能跑完、侧边栏能注册；同时 **`.vscodeignore` 不要在扩展根目录写 `node_modules/**`**，否则 vsce 打好的包会丢 `node_modules/ws`。可用 `unzip -l *.vsix | grep node_modules/ws` 自检。

@@ -99,4 +99,11 @@ export interface VSCodeMessage {
   codeBlocks?: CodeBlock[]
   /** 扩展 → Webview：与侧栏内 ElMessage 同位置展示 */
   level?: 'success' | 'info' | 'warning' | 'error'
+  /** config：侧栏 Plan 模式默认开关（关 = Agent） */
+  planMode?: boolean
+  /** planEditorOpenFailed / planEditorDismissed 等 */
+  reason?: string
+  host?: string
+  port?: number
+  apiKey?: string
 }

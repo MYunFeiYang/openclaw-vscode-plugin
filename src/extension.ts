@@ -118,6 +118,12 @@ export function activate(context: vscode.ExtensionContext) {
                 { label: '$(debug-start) 连接 Gateway', detail: 'WebSocket 连接 OpenClaw', value: 'connect' },
                 { label: '$(debug-stop) 断开 Gateway', detail: '关闭连接', value: 'disconnect' },
                 { label: '$(layout-sidebar-right) 打开侧栏聊天', detail: '聚焦右侧 OpenClaw 视图', value: 'chat' },
+                {
+                    label: '$(file-text) 查看计划',
+                    detail: '打开 .openclawPlan 下的计划（多条时可选）',
+                    value: 'revealPlan'
+                },
+                { label: '$(run) 执行计划（从编辑区）', detail: '用 Plan 模式生成计划后，在编辑器中改完再执行', value: 'executePlan' },
                 { label: '$(settings-gear) 连接与设置', detail: 'Host / Port / Token，WebSocket 测试连接', value: 'settings' }
             ],
             { placeHolder: 'OpenClaw' }
@@ -125,6 +131,8 @@ export function activate(context: vscode.ExtensionContext) {
         if (pick?.value === 'connect') await vscode.commands.executeCommand('openclawNode.connect');
         else if (pick?.value === 'disconnect') await vscode.commands.executeCommand('openclawNode.disconnect');
         else if (pick?.value === 'chat') await vscode.commands.executeCommand('openclawNode.showChat');
+        else if (pick?.value === 'executePlan')
+            await vscode.commands.executeCommand('openclawNode.executePlanFromEditor');
         else if (pick?.value === 'settings') await vscode.commands.executeCommand('openclawNode.openSettings');
     });
 
@@ -136,6 +144,21 @@ export function activate(context: vscode.ExtensionContext) {
             'info',
             !currentState ? '已开启实时代码补全' : '已关闭实时代码补全'
         );
+    });
+
+    const executePlanFromEditorCommand = vscode.commands.registerCommand(
+        'openclawNode.executePlanFromEditor',
+        async () => {
+            await mainViewProvider.executePlanFromEditorCommand();
+        }
+    );
+
+    const cancelPlanEditorCommand = vscode.commands.registerCommand('openclawNode.cancelPlanEditor', async () => {
+        await mainViewProvider.dismissPlanEditorCommand();
+    });
+
+    const revealPlanFileCommand = vscode.commands.registerCommand('openclawNode.revealPlanFile', async () => {
+        await mainViewProvider.revealPlanInEditorCommand();
     });
 
     const newChatSessionCommand = vscode.commands.registerCommand('openclawNode.newChatSession', async () => {
@@ -174,7 +197,10 @@ export function activate(context: vscode.ExtensionContext) {
         openSettingsCommand,
         statusBarClickCommand,
         toggleAutocompleteCommand,
-        newChatSessionCommand
+        newChatSessionCommand,
+        executePlanFromEditorCommand,
+        cancelPlanEditorCommand,
+        revealPlanFileCommand
     );
 
     try {

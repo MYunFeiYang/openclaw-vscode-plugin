@@ -4,6 +4,42 @@
       <h3 class="chat-title" :title="currentSession?.title || '新会话'">
         {{ currentSession?.title || '新会话' }}
       </h3>
+      <div class="chat-header-right">
+        <el-tooltip
+          placement="bottom"
+          :show-after="400"
+          content="Agent：直接对话执行任务。Plan：生成后先「查看计划」，主按钮会变为「执行计划」；「放弃计划」= 不执行并结束待办。有待执行时发消息=自动修订同文件；执行或放弃后再发=新建计划文件。模式会记住。"
+        >
+          <div
+            class="composer-mode-switch"
+            role="tablist"
+            aria-label="Agent / Plan 模式"
+            @click.stop
+          >
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="!planMode"
+              class="mode-pill"
+              :class="{ active: !planMode }"
+              :disabled="isLoading"
+              @click="chatStore.setPlanMode(false)"
+            >
+              Agent
+            </button>
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="planMode"
+              class="mode-pill mode-pill--plan"
+              :class="{ active: planMode }"
+              :disabled="isLoading"
+              @click="chatStore.setPlanMode(true)"
+            >
+              Plan
+            </button>
+          </div>
+        </el-tooltip>
       <el-dropdown
         class="chat-header-dropdown"
         trigger="click"
@@ -35,6 +71,7 @@
           </el-dropdown-menu>
         </template>
       </el-dropdown>
+      </div>
     </div>
 
     <div
@@ -120,49 +157,93 @@
                 <span class="assistant-reply-fold__meta">约 {{ message.content.length }} 字 · 展开全文</span>
               </summary>
               <div class="assistant-reply-fold__body">
-                <div class="text-content" v-html="formatActivityMarkdown(message.content)"></div>
+                <div
+                  class="text-content"
+                  v-html="messageHtml(message)"
+                  @click="onFenceActionClick($event, message)"
+                />
               </div>
             </details>
             <div
               v-else
               class="text-content"
-              v-html="formatActivityMarkdown(message.content)"
+              v-html="messageHtml(message)"
+              @click="onFenceActionClick($event, message)"
             />
             <span
               v-if="message.role === 'assistant' && message.streaming"
               class="stream-cursor"
               aria-hidden="true"
             />
-
-            <div v-if="message.codeBlocks && message.codeBlocks.length > 0" class="code-blocks">
-              <div v-for="(block, index) in message.codeBlocks" :key="index" class="code-block">
-                <div class="code-block-header">
-                  <span class="language">{{ block.language }}</span>
-                  <el-button-group size="small">
-                    <el-button @click="copyCode(block.code)">
-                      <el-icon><CopyDocument /></el-icon>
-                    </el-button>
-                    <el-button @click="applyCode(block.code, block.filePath)">
-                      <el-icon><DocumentAdd /></el-icon>
-                      应用
-                    </el-button>
-                  </el-button-group>
-                </div>
-                <pre class="code-content"><code :class="`language-${block.language}`">{{ block.code }}</code></pre>
-              </div>
-            </div>
           </div>
         </div>
       </template>
 
       <div v-if="showGlobalLoading" class="loading-message">
         <el-icon class="is-loading"><Loading /></el-icon>
-        <span>OpenClaw 正在思考...</span>
+        <span>{{ globalLoadingLabel }}</span>
       </div>
     </div>
 
+    <div v-if="planInEditorPending" class="plan-view-launch">
+      <div class="plan-view-launch__row">
+        <template v-if="!planOpenedInEditor">
+          <el-button
+            size="small"
+            type="primary"
+            :disabled="isLoading"
+            @click="onRevealPlanForReview"
+          >
+            查看计划
+          </el-button>
+          <el-button
+            size="small"
+            text
+            :disabled="isLoading"
+            :title="PLAN_DISMISS_TITLE"
+            @click="chatStore.dismissPlanInEditor()"
+          >
+            放弃计划
+          </el-button>
+        </template>
+        <template v-else>
+          <el-button
+            size="small"
+            type="primary"
+            :disabled="isLoading"
+            title="读取当前计划文件全文，发回会话让模型按正文执行"
+            @click="chatStore.requestExecutePlanFromSidebar()"
+          >
+            执行计划
+          </el-button>
+          <el-button
+            size="small"
+            text
+            :disabled="isLoading"
+            :title="PLAN_DISMISS_TITLE"
+            @click="chatStore.dismissPlanInEditor()"
+          >
+            放弃计划
+          </el-button>
+        </template>
+      </div>
+      <p class="plan-view-launch__hint">
+        <template v-if="!planOpenedInEditor">
+          计划保存在 <code>.openclawPlan/</code>。点「查看计划」在主编辑区打开；若不想做这次计划，点「放弃计划」。
+        </template>
+        <template v-else>
+          改好保存后点「执行计划」。文件已在编辑器里时无需重复打开。也可用侧栏标题栏运行图标或命令「OpenClaw: 执行计划」。
+        </template>
+      </p>
+    </div>
+
     <div class="chat-input-container">
-      <ChatInput @send="handleSendMessage" :disabled="isLoading" />
+      <ChatInput
+        :composer-mode="planMode ? 'plan' : 'agent'"
+        :plan-revise="planMode && planInEditorPending"
+        @send="handleSendMessage"
+        :disabled="isLoading"
+      />
     </div>
   </div>
 </template>
@@ -171,15 +252,41 @@
 import { ref, watch, nextTick, computed } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useChatStore } from '../stores/chat'
-import type { Message } from '../types'
+import type { CodeBlock, Message } from '../types'
 import ChatInput from './ChatInput.vue'
 import { ElMessage } from '../utils/el-message-dismiss'
 import Prism from 'prismjs'
 import 'prismjs/themes/prism-tomorrow.css'
 
 const chatStore = useChatStore()
-const { currentSession, isLoading } = storeToRefs(chatStore)
+const { currentSession, isLoading, planMode, planInEditorPending } = storeToRefs(chatStore)
 const messagesContainer = ref<HTMLElement>()
+
+/** 悬停说明：「放弃计划」与侧栏「取消计划编辑」一致 */
+const PLAN_DISMISS_TITLE =
+  '不执行本次计划：关闭待办并收起计划标签；下次发 Plan 会新建文件（与侧栏「取消计划编辑」相同）'
+
+/** 用户已点过「查看计划」后，主操作切换为「执行计划」 */
+const planOpenedInEditor = ref(false)
+
+watch(planInEditorPending, (pending, wasPending) => {
+  if (!pending) {
+    planOpenedInEditor.value = false
+  } else if (wasPending === false) {
+    planOpenedInEditor.value = false
+  }
+})
+
+function onRevealPlanForReview() {
+  chatStore.revealPlanInEditor()
+  planOpenedInEditor.value = true
+}
+
+const globalLoadingLabel = computed(() => {
+  if (!planMode.value) return 'OpenClaw 正在思考…'
+  if (planInEditorPending.value) return '正在修订计划…'
+  return '正在生成计划…'
+})
 
 /** 流式进行时自动展开「过程」；结束后默认收起，避免长报告占满首屏 */
 function shouldExpandProcess(message: Message): boolean {
@@ -320,26 +427,68 @@ function escapeHtml(s: string): string {
     .replace(/"/g, '&quot;')
 }
 
-/** 过程条 Markdown：围栏代码块 + 与历史类似的行内强调（先抽代码块再 escape 正文） */
-function formatActivityMarkdown(raw: string): string {
-  if (!raw) return ''
-  const parts: string[] = []
+type MarkdownFencePiece =
+  | { kind: 'text'; text: string }
+  | { kind: 'fence'; lang: string; code: string }
+
+/** 与扩展端 parseCodeBlocksFromContent 顺序一致：按正文中的 ``` 围栏切分 */
+function parseMarkdownFences(raw: string): MarkdownFencePiece[] {
+  if (!raw) return []
+  const pieces: MarkdownFencePiece[] = []
   let last = 0
   const fence = /```([\w-]*)\s*\n([\s\S]*?)```/g
   let m: RegExpExecArray | null
   while ((m = fence.exec(raw)) !== null) {
     const before = raw.slice(last, m.index)
-    if (before.trim()) parts.push(formatActivityMarkdownSegment(before))
-    const code = escapeHtml(m[2].replace(/\n$/, ''))
+    if (before.trim()) pieces.push({ kind: 'text', text: before })
     const lang = (m[1] || 'text').replace(/\W/g, '') || 'text'
-    parts.push(
-      `<pre class="stream-activity-pre"><code class="language-${lang}">${code}</code></pre>`
-    )
+    pieces.push({ kind: 'fence', lang, code: m[2].replace(/\n$/, '') })
     last = m.index + m[0].length
   }
   const rest = raw.slice(last)
-  if (rest.trim()) parts.push(formatActivityMarkdownSegment(rest))
-  return parts.join('')
+  if (rest.trim()) pieces.push({ kind: 'text', text: rest })
+  return pieces
+}
+
+function messageHtml(message: Message): string {
+  if (message.role === 'assistant') {
+    return formatAssistantMarkdown(message.content, message.codeBlocks)
+  }
+  return formatActivityMarkdown(message.content)
+}
+
+/**
+ * 助手消息：正文内只渲染一次围栏；在块末提供「复制」（与原先独立 codeBlocks 卡片等价，避免重复占屏）。
+ */
+function formatAssistantMarkdown(raw: string, codeBlocks?: CodeBlock[]): string {
+  let fenceIdx = 0
+  return parseMarkdownFences(raw)
+    .map((p) => {
+      if (p.kind === 'text') {
+        return formatActivityMarkdownSegment(p.text)
+      }
+      const code = escapeHtml(p.code)
+      const pre = `<pre class="stream-activity-pre"><code class="language-${p.lang}">${code}</code></pre>`
+      const block = codeBlocks?.[fenceIdx]
+      const idx = fenceIdx
+      fenceIdx += 1
+      if (!block) return pre
+      const label = escapeHtml((block.language || p.lang || 'text').toUpperCase())
+      const actions = `<div class="md-fence-actions" role="toolbar" aria-label="复制代码块"><span class="md-fence-lang">${label}</span><button type="button" class="md-fence-btn" data-code-action="copy" data-fence-idx="${idx}">复制</button></div>`
+      return pre + actions
+    })
+    .join('')
+}
+
+/** 过程条 / 用户消息 Markdown：围栏代码块 + 与历史类似的行内强调（先抽代码块再 escape 正文） */
+function formatActivityMarkdown(raw: string): string {
+  return parseMarkdownFences(raw)
+    .map((p) =>
+      p.kind === 'text'
+        ? formatActivityMarkdownSegment(p.text)
+        : `<pre class="stream-activity-pre"><code class="language-${p.lang}">${escapeHtml(p.code)}</code></pre>`
+    )
+    .join('')
 }
 
 function formatActivityMarkdownSegment(s: string): string {
@@ -358,13 +507,17 @@ function copyCode(code: string) {
   })
 }
 
-function applyCode(code: string, filePath?: string) {
-  // 发送消息到VSCode扩展
-  window.parent.postMessage({
-    type: 'applyCode',
-    code,
-    filePath
-  }, '*')
+function onFenceActionClick(ev: MouseEvent, message: Message) {
+  if (message.role !== 'assistant') return
+  const target = ev.target as HTMLElement | null
+  const btn = target?.closest?.('[data-code-action]') as HTMLElement | null
+  if (!btn) return
+  ev.preventDefault()
+  const action = btn.getAttribute('data-code-action')
+  const idx = Number(btn.getAttribute('data-fence-idx'))
+  const block = message.codeBlocks?.[idx]
+  if (!block || Number.isNaN(idx)) return
+  if (action === 'copy') copyCode(block.code)
 }
 
 function clearCurrentSession() {
@@ -419,6 +572,57 @@ function exportSession() {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.chat-header-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* 参考 Cursor Composer：Agent / Plan 分段切换 */
+.composer-mode-switch {
+  display: inline-flex;
+  align-items: stretch;
+  padding: 2px;
+  border-radius: 6px;
+  background: var(--vscode-input-background);
+  border: 1px solid var(--vscode-input-border, var(--vscode-panel-border));
+  gap: 2px;
+}
+
+.mode-pill {
+  border: none;
+  margin: 0;
+  background: transparent;
+  padding: 3px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  font-family: inherit;
+  line-height: 1.3;
+  border-radius: 4px;
+  color: var(--vscode-descriptionForeground);
+  cursor: pointer;
+  transition: color 0.12s ease, background 0.12s ease;
+}
+
+.mode-pill:hover:not(:disabled) {
+  color: var(--vscode-foreground);
+}
+
+.mode-pill:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.mode-pill.active {
+  background: var(--vscode-toolbar-hoverBackground);
+  color: var(--vscode-foreground);
+}
+
+.mode-pill--plan.active {
+  color: var(--vscode-textLink-foreground);
 }
 
 .chat-header-dropdown {
@@ -778,45 +982,39 @@ details.assistant-reply-fold[open] > .assistant-reply-fold__summary .assistant-r
   padding-top: 10px;
 }
 
-.code-blocks {
-  margin-top: 10px;
-}
-
-.code-block {
-  margin-top: 8px;
-  border: 1px solid var(--vscode-panel-border);
-  border-radius: 6px;
-  overflow: hidden;
-}
-
-.code-block-header {
+/* v-html 注入的助手围栏操作条（复制），需 :deep */
+.text-content :deep(.md-fence-actions) {
   display: flex;
-  justify-content: space-between;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
+  margin: 4px 0 10px;
   padding: 6px 10px;
+  border-radius: 4px;
+  border: 1px solid var(--vscode-panel-border);
   background: var(--vscode-editor-inactiveSelectionBackground);
-  border-bottom: 1px solid var(--vscode-panel-border);
 }
 
-.language {
-  font-size: 11px;
+.text-content :deep(.md-fence-lang) {
+  font-size: 10px;
+  font-weight: 600;
   color: var(--vscode-descriptionForeground);
-  text-transform: uppercase;
-  letter-spacing: 0.02em;
+  letter-spacing: 0.04em;
+  margin-right: auto;
 }
 
-.code-content {
-  margin: 0;
-  padding: 10px 12px;
-  background: var(--vscode-textCodeBlock-background, var(--vscode-editor-background));
-  overflow-x: auto;
-  overflow-y: auto;
-  max-height: min(42vh, 320px);
-  font-family: var(--vscode-editor-font-family);
-  font-size: calc(var(--vscode-editor-font-size) * 0.95);
-  line-height: 1.45;
+.text-content :deep(.md-fence-btn) {
+  font-size: 11px;
+  padding: 2px 10px;
+  border-radius: 4px;
+  border: 1px solid var(--vscode-button-secondaryBorder, var(--vscode-panel-border));
+  background: var(--vscode-button-secondaryBackground, var(--vscode-editor-background));
+  color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
+  cursor: pointer;
+}
+
+.text-content :deep(.md-fence-btn:hover) {
+  background: var(--vscode-list-hoverBackground, rgba(127, 127, 127, 0.2));
 }
 
 .loading-message {
@@ -826,6 +1024,42 @@ details.assistant-reply-fold[open] > .assistant-reply-fold__summary .assistant-r
   padding: 8px 12px;
   color: var(--vscode-descriptionForeground);
   font-size: 11px;
+}
+
+/* 有待执行计划：输入框上方快捷操作（与视图标题栏「执行计划」命令等价） */
+.plan-view-launch {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  padding: 8px 10px 4px;
+  border-top: 1px solid var(--vscode-panel-border);
+  background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+}
+
+.plan-view-launch__row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+}
+
+.plan-view-launch__hint {
+  margin: 0;
+  padding: 0 4px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--vscode-descriptionForeground);
+  text-align: center;
+}
+
+.plan-view-launch__hint code {
+  font-size: 10px;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: var(--vscode-textCodeBlock-background, rgba(127, 127, 127, 0.15));
 }
 
 .chat-input-container {

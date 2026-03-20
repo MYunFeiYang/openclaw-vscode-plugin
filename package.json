@@ -2,7 +2,7 @@
   "name": "openclaw-vscode",
   "displayName": "OpenClaw AI Assistant",
   "description": "VSCode plugin for OpenClaw AI coding assistant with Cursor-style interactions",
-  "version": "0.1.0",
+  "version": "0.1.0-20260320163838",
   "publisher": "openclaw",
   "engines": {
     "vscode": "^1.93.0"
@@ -27,6 +27,9 @@
     "onCommand:openclawNode.toggleAutocomplete",
     "onCommand:openclawNode.newChatSession",
     "onCommand:openclawNode.openSettings",
+    "onCommand:openclawNode.executePlanFromEditor",
+    "onCommand:openclawNode.cancelPlanEditor",
+    "onCommand:openclawNode.revealPlanFile",
     "onView:openclawNode.main",
     "onView:openclawNode.activityLauncher"
   ],
@@ -79,6 +82,27 @@
         "category": "OpenClaw",
         "shortTitle": "设置",
         "icon": "$(settings-gear)"
+      },
+      {
+        "command": "openclawNode.executePlanFromEditor",
+        "title": "执行计划（从编辑区）",
+        "category": "OpenClaw",
+        "shortTitle": "执行计划",
+        "icon": "$(run)"
+      },
+      {
+        "command": "openclawNode.cancelPlanEditor",
+        "title": "取消计划编辑",
+        "category": "OpenClaw",
+        "shortTitle": "取消计划",
+        "icon": "$(close)"
+      },
+      {
+        "command": "openclawNode.revealPlanFile",
+        "title": "查看计划（.openclawPlan）",
+        "category": "OpenClaw",
+        "shortTitle": "查看计划",
+        "icon": "$(file-text)"
       }
     ],
     "viewsContainers": {
@@ -139,6 +163,21 @@
           "command": "openclawNode.openSettings",
           "when": "view == openclawNode.main",
           "group": "navigation@4"
+        },
+        {
+          "command": "openclawNode.revealPlanFile",
+          "when": "view == openclawNode.main && openclaw.planEditorOpen",
+          "group": "navigation@5"
+        },
+        {
+          "command": "openclawNode.executePlanFromEditor",
+          "when": "view == openclawNode.main && openclaw.planEditorOpen",
+          "group": "navigation@6"
+        },
+        {
+          "command": "openclawNode.cancelPlanEditor",
+          "when": "view == openclawNode.main && openclaw.planEditorOpen",
+          "group": "navigation@7"
         }
       ]
     },
@@ -194,6 +233,11 @@
   },
   "scripts": {
     "vscode:prepublish": "npm run compile && npm run build:webview",
+    "clean": "node scripts/clean.mjs all",
+    "clean:vsix": "node scripts/clean.mjs vsix",
+    "clean:out": "node scripts/clean.mjs out",
+    "clean:webview": "node scripts/clean.mjs webview-dist",
+    "prepack": "npm run clean:vsix",
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
     "pretest": "npm run compile && npm run lint",

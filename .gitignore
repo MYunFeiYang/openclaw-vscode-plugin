@@ -25,3 +25,4 @@ openclaw-device-key.json
 coverage/
 .nyc_output/
 .vscode-test/
+.openclawPlan/

@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { OpenClawService, ChatRequest } from '../services/openclawService';
+import { PlanInEditorController } from '../services/planInEditorController';
 import type { GatewaySessionSummary, NormalizedSessionsList } from '../utils/gatewaySessions';
 
 /** Right secondary-sidebar webview: sessions + chat as UI tabs inside one view. */
@@ -10,11 +11,17 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
     private readonly disposables: vscode.Disposable[] = [];
     /** If UI requests a tab before the webview has resolved, apply on first resolve. */
     private pendingTab?: 'sessions' | 'chat' | 'settings';
+    private readonly planInEditor: PlanInEditorController;
 
     constructor(
         private readonly extensionUri: vscode.Uri,
         private readonly openClawService: OpenClawService
-    ) {}
+    ) {
+        this.planInEditor = new PlanInEditorController(
+            (msg) => this.post(msg),
+            (active) => void vscode.commands.executeCommand('setContext', 'openclaw.planEditorOpen', active)
+        );
+    }
 
     resolveWebviewView(
         webviewView: vscode.WebviewView,
@@ -37,6 +44,7 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
         webviewView.onDidDispose(
             () => {
                 this._view = undefined;
+                this.planInEditor.dispose();
                 while (this.disposables.length) {
                     this.disposables.pop()?.dispose();
                 }
@@ -49,13 +57,10 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
             async (message) => {
                 switch (message.type) {
                     case 'sendMessage':
-                        await this.handleSendMessage(message.text, message.gatewaySessionKey);
+                        await this.handleSendMessage(message as Record<string, unknown>);
                         break;
                     case 'getWorkspaceFiles':
                         await this.handleGetWorkspaceFiles();
-                        break;
-                    case 'applyCode':
-                        await this.handleApplyCode(message.code, message.filePath);
                         break;
                     case 'testConnection':
                         await this.handleTestConnection(message as Record<string, unknown>);
@@ -65,6 +70,11 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
                         break;
                     case 'getConfig':
                         await this.handleGetConfig();
+                        break;
+                    case 'setChatPlanMode':
+                        await this.handleSetChatPlanMode(
+                            (message as { value?: unknown }).value === true
+                        );
                         break;
                     case 'syncGatewaySessions':
                         await this.handleSyncGatewaySessions();
@@ -89,6 +99,22 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
                             typeof message.label === 'string' ? message.label : ''
                         );
                         break;
+                    case 'openPlanInEditor':
+                        await this.handleOpenPlanInEditor(message as Record<string, unknown>);
+                        break;
+                    case 'executePlanFromWebview':
+                        await this.planInEditor.executePlan();
+                        break;
+                    case 'dismissPlanFromWebview':
+                        await this.planInEditor.dismiss(true);
+                        break;
+                    case 'revealPlanInEditor': {
+                        const m = message as { gatewaySessionKey?: unknown };
+                        const key =
+                            typeof m.gatewaySessionKey === 'string' ? m.gatewaySessionKey.trim() : '';
+                        await this.planInEditor.revealPlan(key || undefined);
+                        break;
+                    }
                 }
             },
             null,
@@ -157,8 +183,10 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
         return true;
     }
 
-    private async handleSendMessage(text: string | undefined, gatewaySessionKey: string | undefined) {
+    private async handleSendMessage(m: Record<string, unknown>) {
         try {
+            const text = typeof m.text === 'string' ? m.text : undefined;
+            const gatewaySessionKey = typeof m.gatewaySessionKey === 'string' ? m.gatewaySessionKey : undefined;
             if (!this.openClawService.getConnectionStatus()) {
                 this.post({
                     type: 'error',
@@ -180,6 +208,8 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
             const request: ChatRequest = {
                 prompt: text ?? '',
                 gatewaySessionKey,
+                planMode: m.planMode === true,
+                planRevise: m.planMode === true && m.planRevise === true,
                 context: {
                     selectedCode: editor?.document.getText(editor.selection) || '',
                     filePath: editor?.document.fileName || '',
@@ -227,41 +257,6 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
             this.post({
                 type: 'workspaceFiles',
                 files
-            });
-        }
-    }
-
-    private async handleApplyCode(code: string, filePath?: string) {
-        try {
-            if (filePath) {
-                const document = await vscode.workspace.openTextDocument(filePath);
-                const editor = await vscode.window.showTextDocument(document);
-
-                const fullRange = new vscode.Range(
-                    document.positionAt(0),
-                    document.positionAt(document.getText().length)
-                );
-
-                await editor.edit((editBuilder) => {
-                    editBuilder.replace(fullRange, code);
-                });
-            } else {
-                const editor = vscode.window.activeTextEditor;
-                if (editor) {
-                    await editor.edit((editBuilder) => {
-                        editBuilder.replace(editor.selection, code);
-                    });
-                }
-            }
-
-            this.post({
-                type: 'codeApplied',
-                success: true
-            });
-        } catch (error) {
-            this.post({
-                type: 'error',
-                message: `Failed to apply code: ${error instanceof Error ? error.message : 'Unknown error'}`
             });
         }
     }
@@ -333,8 +328,52 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
             type: 'config',
             host: cfg.host,
             port: cfg.port,
-            apiKey: cfg.apiKey
+            apiKey: cfg.apiKey,
+            planMode: cfg.chatPlanMode
         });
+    }
+
+    private async handleOpenPlanInEditor(m: Record<string, unknown>): Promise<void> {
+        const text = typeof m.text === 'string' ? m.text : '';
+        const gatewaySessionKey =
+            typeof m.gatewaySessionKey === 'string' ? m.gatewaySessionKey : '';
+        if (!gatewaySessionKey.trim()) {
+            this.post({ type: 'planEditorOpenFailed', reason: 'noSession' });
+            return;
+        }
+        try {
+            const planLabel = typeof m.planLabel === 'string' ? m.planLabel : '';
+            await this.planInEditor.openPlan(
+                text,
+                gatewaySessionKey,
+                m.replacePending === true,
+                planLabel.trim() || undefined
+            );
+        } catch (e) {
+            this.post({
+                type: 'planEditorOpenFailed',
+                reason: e instanceof Error ? e.message : String(e)
+            });
+        }
+    }
+
+    /** 命令面板：从编辑区读取计划并交给 Webview 发送执行消息 */
+    executePlanFromEditorCommand(): Promise<void> {
+        return this.planInEditor.executePlan();
+    }
+
+    /** 命令面板 / Webview：关闭计划标签并清除状态 */
+    dismissPlanEditorCommand(): Promise<void> {
+        return this.planInEditor.dismiss(true);
+    }
+
+    /** 命令面板 / 侧栏：打开工作区 `.openclawPlan/plan.md` */
+    revealPlanInEditorCommand(): Promise<void> {
+        return this.planInEditor.revealPlan();
+    }
+
+    private async handleSetChatPlanMode(enabled: boolean): Promise<void> {
+        await this.openClawService.setChatPlanMode(enabled);
     }
 
     /**
@@ -539,6 +578,7 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
 
     notifyGatewayDisconnected(): void {
         void vscode.commands.executeCommand('setContext', 'openclaw.gatewayConnected', false);
+        this.planInEditor.resetSilent();
         this.post({ type: 'gatewayDisconnected' });
     }
 

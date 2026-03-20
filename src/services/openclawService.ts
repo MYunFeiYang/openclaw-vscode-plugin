@@ -32,6 +32,10 @@ export interface ChatRequest {
     prompt: string;
     /** When set, chat.send uses this Gateway session key (OpenClaw 为会话源时必传). */
     gatewaySessionKey?: string;
+    /** 为 true 时在最终 user 消息前注入「先计划、少执行」的 system 指令 */
+    planMode?: boolean;
+    /** 为 true 且 planMode 时注入「修订当前计划」指令（用户对已有草案提修改意见），与新建计划区分 */
+    planRevise?: boolean;
     context: {
         selectedCode: string;
         filePath: string;
@@ -80,6 +84,22 @@ const EXTENSION_CREATED_SESSION_KEYS_MAX = 200;
 /** 侧栏会话「总结」标题：持久化 + 尝试同步到 Gateway `sessions.patch.label` */
 const SESSION_SUMMARY_LABELS_STATE = 'openclaw.sessionSummaryLabels';
 const SESSION_SUMMARY_LABELS_MAX_KEYS = 250;
+/** 侧栏「Plan 模式」开关（globalState；关 = Agent 对话模式） */
+const CHAT_PLAN_MODE_STATE = 'openclaw.chatPlanMode';
+
+/**
+ * 随本条 user 消息注入的 system 提示：引导模型先出计划、少主动执行工具（依赖模型遵循）。
+ */
+const CHAT_PLAN_MODE_DIRECTIVE = `[Plan mode / 计划模式]
+The user enabled Plan mode for this message. Reply with a clear numbered plan first (goal, steps, dependencies, risks). Prefer analysis and design in this turn; do not run tools or change files unless the user explicitly asks to execute now.
+用户开启了计划模式：请先输出结构化计划（目标、步骤、依赖与风险）。本回合以规划与讨论为主，不要主动调用工具或修改文件，除非用户明确要求立即执行。`;
+
+/** 用户对「当前待确认的计划草案」提修改 / 补充 / 纠错时使用（与全新立项区分）。 */
+const CHAT_PLAN_REVISE_DIRECTIVE = `[Plan mode — 修订当前计划 / Revise existing plan]
+The user is iterating on an existing plan draft already shown in this conversation (and likely saved under .openclawPlan in the workspace). Their latest message is feedback: changes, additions, corrections, or constraints — NOT a brand-new unrelated task unless they clearly say so.
+Output ONE updated full plan in Markdown (structured, numbered). Merge their feedback into the prior plan; keep what still applies. Only rewrite from scratch if they explicitly ask for a completely new approach.
+用户在对**已有计划草案**提修改意见或补充。请输出**一份整合后的完整修订版计划**（Markdown，结构清晰），在上一轮计划基础上吸收本条意见；除非用户明确要求「完全重写 / 全新方案」，否则不要无故推翻重来。
+本回合仍以规划为主，不要主动执行工具或改文件，除非用户明确要求立即执行。`;
 
 export type ChatStreamActivity = {
     kind: 'tool' | 'lifecycle' | 'chat' | 'session.tool';
@@ -924,6 +944,15 @@ export class OpenClawService {
         for (const m of ctx.sessionHistory || []) {
             messages.push({ role: m.role, content: m.content });
         }
+        if (request.planMode === true) {
+            messages.push({
+                role: 'system',
+                content:
+                    request.planRevise === true
+                        ? CHAT_PLAN_REVISE_DIRECTIVE
+                        : CHAT_PLAN_MODE_DIRECTIVE
+            });
+        }
         messages.push({ role: 'user', content: request.prompt });
 
         // Chat 仅通过 WebSocket（当前 Gateway 不提供 HTTP 对话接口）
@@ -1531,11 +1560,16 @@ export class OpenClawService {
         return this.isConnected;
     }
 
-    getConfig(): { host: string; port: number; apiKey: string } {
+    getConfig(): { host: string; port: number; apiKey: string; chatPlanMode: boolean } {
         return {
             host: this.configManager.get('host'),
             port: this.configManager.get('port'),
-            apiKey: this.configManager.get('apiKey') || ''
+            apiKey: this.configManager.get('apiKey') || '',
+            chatPlanMode: this.configManager.getGlobalState<boolean>(CHAT_PLAN_MODE_STATE) === true
         };
+    }
+
+    async setChatPlanMode(enabled: boolean): Promise<void> {
+        await this.configManager.setGlobalState(CHAT_PLAN_MODE_STATE, Boolean(enabled));
     }
 }

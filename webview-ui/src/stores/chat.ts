@@ -1,11 +1,13 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-import { Message, Session, ChatResponse, CodeBlock } from '../types'
+import { Message, Session, ChatResponse, CodeBlock, type VSCodeMessage } from '../types'
 import { sendMessage, onMessage } from '../utils/vscode'
 import { ElMessage } from '../utils/el-message-dismiss'
 import {
   extractFirstUserHintFromMessages,
-  formatSessionListTitle
+  formatSessionListTitle,
+  sanitizeHintForSessionTitle,
+  truncateHint
 } from '../utils/sessionDisplay'
 import { buildConversationSummaryLabel } from '../utils/sessionSummaryLabel'
 
@@ -19,6 +21,29 @@ export const useChatStore = defineStore('chat', () => {
   const activeMainTab = ref<MainTab>('chat')
   /** Gateway 已连接且拉取过列表（或空列表也算一次结果） */
   const gatewaySyncDone = ref(false)
+  /** Plan 模式：发消息时注入「先计划、少执行」指令；关则为 Agent 对话（持久化在扩展 globalState） */
+  const planMode = ref(false)
+  /** Plan 回复结束后扩展已在主编辑区打开草稿（由 planEditorOpened / planEditorDismissed 同步） */
+  const planInEditorPending = ref(false)
+  /** 本条发送是否会在流式结束后弹出计划预览 */
+  let awaitingPlanReviewAfterReply = false
+  /** 流式结束后写计划时是否覆盖当前待执行文件（尚未执行 = 修订同文件） */
+  let nextPlanOpenReplacePending = false
+
+  /** 用于 .openclawPlan 下新文件名的可读片段 */
+  function buildPlanFileLabel(s: Session): string {
+    for (let i = s.messages.length - 1; i >= 0; i--) {
+      if (s.messages[i].role !== 'user') continue
+      const cleaned = sanitizeHintForSessionTitle(s.messages[i].content)
+      if (cleaned) return truncateHint(cleaned, 44)
+      break
+    }
+    const hint = extractFirstUserHintFromMessages(s.messages)
+    if (hint) return truncateHint(hint, 44)
+    const ttl = sanitizeHintForSessionTitle(s.title || '')
+    if (ttl) return truncateHint(ttl, 44)
+    return ''
+  }
 
   function setActiveMainTab(tab: MainTab) {
     activeMainTab.value = tab
@@ -99,6 +124,7 @@ export const useChatStore = defineStore('chat', () => {
     const mapped = rowsIn.map(sessionFromGatewayRow)
     sessions.value = mapped
     if (mapped.length === 0) {
+      dismissPlanInEditor()
       currentSession.value = null
       return
     }
@@ -107,7 +133,11 @@ export const useChatStore = defineStore('chat', () => {
     if (!pick && !want && currentSession.value) {
       pick = mapped.find((s) => s.gatewaySessionKey === currentSession.value!.gatewaySessionKey)
     }
+    const prevKey = currentSession.value?.gatewaySessionKey
     currentSession.value = pick ?? mapped[0]
+    if (prevKey !== currentSession.value?.gatewaySessionKey) {
+      dismissPlanInEditor()
+    }
     void loadHistoryForCurrent()
   }
 
@@ -149,6 +179,11 @@ export const useChatStore = defineStore('chat', () => {
           break
         case 'workspaceFiles':
           workspaceFiles.value = message.files || []
+          break
+        case 'config':
+          if (typeof message.planMode === 'boolean') {
+            planMode.value = message.planMode
+          }
           break
         case 'extensionToast': {
           const text =
@@ -225,7 +260,34 @@ export const useChatStore = defineStore('chat', () => {
           currentSession.value = null
           gatewaySyncDone.value = false
           isLoading.value = false
+          planInEditorPending.value = false
+          awaitingPlanReviewAfterReply = false
+          nextPlanOpenReplacePending = false
           ElMessage.info('已断开 OpenClaw，会话列表已清空（Gateway 上数据仍在）。')
+          break
+        }
+        case 'planEditorOpened': {
+          planInEditorPending.value = true
+          break
+        }
+        case 'planEditorDismissed': {
+          planInEditorPending.value = false
+          break
+        }
+        case 'planEditorExecute': {
+          void handlePlanEditorExecute(message)
+          break
+        }
+        case 'planEditorOpenFailed': {
+          planInEditorPending.value = false
+          const r = typeof message.reason === 'string' ? message.reason : 'unknown'
+          if (r === 'noWorkspace') {
+            ElMessage.warning(
+              '请先打开包含项目的文件夹工作区，以便将计划保存到 .openclawPlan/ 目录。'
+            )
+          } else {
+            ElMessage.error(`无法保存计划：${r}`)
+          }
           break
         }
         case 'chatStreamDelta': {
@@ -250,6 +312,13 @@ export const useChatStore = defineStore('chat', () => {
     })
 
     sendMessage('syncGatewaySessions')
+    sendMessage('getConfig')
+  }
+
+  function setPlanMode(on: boolean) {
+    const v = Boolean(on)
+    planMode.value = v
+    sendMessage('setChatPlanMode', { value: v })
   }
 
   /** 新建 Gateway 会话（列表由扩展 sync 刷新） */
@@ -332,13 +401,86 @@ export const useChatStore = defineStore('chat', () => {
     s.updatedAt = new Date()
     refreshSessionDisplayTitle(s)
     maybePersistSessionSummary(s)
+
+    const shouldOpenPlanReview = awaitingPlanReviewAfterReply
+    awaitingPlanReviewAfterReply = false
+    if (shouldOpenPlanReview && text.trim()) {
+      const replacePending = nextPlanOpenReplacePending
+      nextPlanOpenReplacePending = false
+      const planLabel = buildPlanFileLabel(s)
+      sendMessage('openPlanInEditor', {
+        text,
+        gatewaySessionKey: s.gatewaySessionKey,
+        replacePending,
+        planLabel
+      })
+    } else {
+      nextPlanOpenReplacePending = false
+    }
   }
 
-  async function sendMessageToOpenClaw(text: string) {
+  /** 通知扩展关闭计划标签（用户取消 / 切会话 / 发新消息前会先关旧计划） */
+  function dismissPlanInEditor() {
+    planInEditorPending.value = false
+    sendMessage('dismissPlanFromWebview')
+  }
+
+  async function continueWithPlanBody(body: string) {
+    const t = body.trim()
+    if (!t) {
+      ElMessage.warning('计划内容为空。')
+      return
+    }
+    await sendMessageToOpenClaw(
+      `请按以下计划执行（以下为用户在编辑器中确认或编辑后的正文，请严格照此落实）：\n\n${t}`,
+      { skipPlanInject: true }
+    )
+  }
+
+  async function handlePlanEditorExecute(message: VSCodeMessage) {
+    const body = typeof message.body === 'string' ? message.body : ''
+    const key = typeof message.gatewaySessionKey === 'string' ? message.gatewaySessionKey : ''
+    planInEditorPending.value = false
+    if (!currentSession.value || currentSession.value.gatewaySessionKey !== key) {
+      ElMessage.warning('会话已切换，未发送执行请求。请在当前会话重新生成计划。')
+      return
+    }
+    await continueWithPlanBody(body)
+  }
+
+  /** 侧栏按钮：请扩展从编辑区读入全文再回传 planEditorExecute */
+  function requestExecutePlanFromSidebar() {
+    sendMessage('executePlanFromWebview')
+  }
+
+  /** 侧栏「查看计划」：打开当前待执行计划（扩展端直接 reveal，多条历史时仍可能 QuickPick） */
+  function revealPlanInEditor() {
+    const key = currentSession.value?.gatewaySessionKey ?? ''
+    sendMessage('revealPlanInEditor', { gatewaySessionKey: key })
+  }
+
+  async function sendMessageToOpenClaw(
+    text: string,
+    opts?: { skipPlanInject?: boolean }
+  ) {
     if (!currentSession.value) {
       ElMessage.warning('请先选择或新建一个 Gateway 会话')
       return
     }
+
+    const injectPlan = planMode.value && !opts?.skipPlanInject
+    /** 有待执行且未点执行/取消 → 本条视为修订当前计划；执行后 pending 已清 → 新建文件 */
+    const isPlanRevise = injectPlan && planInEditorPending.value
+
+    if (!opts?.skipPlanInject) {
+      if (!isPlanRevise) {
+        planInEditorPending.value = false
+        sendMessage('dismissPlanFromWebview')
+      }
+    }
+
+    awaitingPlanReviewAfterReply = injectPlan
+    nextPlanOpenReplacePending = isPlanRevise
 
     const userMessage: Message = {
       id: Date.now().toString(),
@@ -363,7 +505,9 @@ export const useChatStore = defineStore('chat', () => {
 
     sendMessage('sendMessage', {
       text,
-      gatewaySessionKey: currentSession.value.gatewaySessionKey
+      gatewaySessionKey: currentSession.value.gatewaySessionKey,
+      planMode: injectPlan,
+      ...(injectPlan && isPlanRevise ? { planRevise: true } : {})
     })
   }
 
@@ -384,10 +528,28 @@ export const useChatStore = defineStore('chat', () => {
     currentSession.value.updatedAt = new Date()
     refreshSessionDisplayTitle(currentSession.value)
     maybePersistSessionSummary(currentSession.value)
+
+    const shouldOpen = awaitingPlanReviewAfterReply
+    awaitingPlanReviewAfterReply = false
+    if (shouldOpen && response.text?.trim()) {
+      const replacePending = nextPlanOpenReplacePending
+      nextPlanOpenReplacePending = false
+      const planLabel = buildPlanFileLabel(currentSession.value)
+      sendMessage('openPlanInEditor', {
+        text: response.text,
+        gatewaySessionKey: currentSession.value.gatewaySessionKey,
+        replacePending,
+        planLabel
+      })
+    } else {
+      nextPlanOpenReplacePending = false
+    }
   }
 
   function handleError(error: string) {
     isLoading.value = false
+    awaitingPlanReviewAfterReply = false
+    nextPlanOpenReplacePending = false
 
     if (!currentSession.value) return
 
@@ -430,6 +592,7 @@ export const useChatStore = defineStore('chat', () => {
   function switchSession(sessionId: string) {
     const session = sessions.value.find((x) => x.id === sessionId)
     if (session) {
+      dismissPlanInEditor()
       currentSession.value = session
       sendMessage('rememberGatewaySession', { gatewaySessionKey: session.gatewaySessionKey })
       void loadHistoryForCurrent()
@@ -443,7 +606,13 @@ export const useChatStore = defineStore('chat', () => {
     workspaceFiles,
     activeMainTab,
     gatewaySyncDone,
+    planMode,
+    planInEditorPending,
     setActiveMainTab,
+    setPlanMode,
+    dismissPlanInEditor,
+    requestExecutePlanFromSidebar,
+    revealPlanInEditor,
     init,
     createNewSession,
     sendMessageToOpenClaw,

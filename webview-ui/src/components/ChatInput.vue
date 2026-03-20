@@ -1,10 +1,10 @@
 <template>
-  <div class="chat-input">
+  <div class="chat-input" :class="{ 'chat-input--plan': composerMode === 'plan' }">
     <el-input
       v-model="inputText"
       type="textarea"
       :autosize="{ minRows: 1, maxRows: 6 }"
-      placeholder="输入消息 — Enter 发送，Shift+Enter 换行"
+      :placeholder="inputPlaceholder"
       resize="none"
       @keydown="handleKeydown"
       :disabled="disabled"
@@ -18,23 +18,39 @@
       <el-button
         type="primary"
         size="small"
+        class="input-send-btn"
         @click="sendMessage"
         :disabled="!inputText.trim() || disabled"
         :loading="disabled"
       >
         <el-icon><Position /></el-icon>
-        发送
+        {{
+          composerMode === 'plan' ? (planRevise ? '提交修订' : '生成计划') : '发送'
+        }}
       </el-button>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, computed } from 'vue'
 
 const props = defineProps<{
   disabled?: boolean
+  /** 与 Cursor Composer 类似：agent 普通对话，plan 先出计划 */
+  composerMode?: 'agent' | 'plan'
+  /** Plan 且已有待确认计划时：对当前草案提修改意见（与「新建计划」区分） */
+  planRevise?: boolean
 }>()
+
+const inputPlaceholder = computed(() => {
+  if (props.composerMode === 'plan') {
+    return props.planRevise
+      ? '说明要改哪里、补充或纠正什么 — Enter 提交修订，Shift+Enter 换行'
+      : '描述要做什么 — Enter 生成计划，Shift+Enter 换行'
+  }
+  return '输入消息 — Enter 发送，Shift+Enter 换行'
+})
 
 const emit = defineEmits<{
   send: [text: string]
@@ -88,5 +104,9 @@ function clearInput() {
 
 :deep(.el-textarea__inner:focus) {
   border-color: var(--vscode-focusBorder);
+}
+
+.chat-input--plan :deep(.el-textarea__inner:focus) {
+  border-color: var(--vscode-textLink-foreground);
 }
 </style>
