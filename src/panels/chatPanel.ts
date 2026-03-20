@@ -205,11 +205,13 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
             const editor = vscode.window.activeTextEditor;
             const workspaceFolder = vscode.workspace.workspaceFolders?.[0];
 
+            const planExecutionPhase = m.planExecutionPhase === true;
             const request: ChatRequest = {
                 prompt: text ?? '',
                 gatewaySessionKey,
-                planMode: m.planMode === true,
-                planRevise: m.planMode === true && m.planRevise === true,
+                planMode: planExecutionPhase ? false : m.planMode === true,
+                planRevise: planExecutionPhase ? false : m.planMode === true && m.planRevise === true,
+                planExecutionPhase,
                 context: {
                     selectedCode: editor?.document.getText(editor.selection) || '',
                     filePath: editor?.document.fileName || '',

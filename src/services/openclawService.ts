@@ -36,6 +36,8 @@ export interface ChatRequest {
     planMode?: boolean;
     /** 为 true 且 planMode 时注入「修订当前计划」指令（用户对已有草案提修改意见），与新建计划区分 */
     planRevise?: boolean;
+    /** 用户已点「执行计划」：注入「立即落实」指令，且不应再注入 planMode 计划向 system */
+    planExecutionPhase?: boolean;
     context: {
         selectedCode: string;
         filePath: string;
@@ -100,6 +102,12 @@ The user is iterating on an existing plan draft already shown in this conversati
 Output ONE updated full plan in Markdown (structured, numbered). Merge their feedback into the prior plan; keep what still applies. Only rewrite from scratch if they explicitly ask for a completely new approach.
 用户在对**已有计划草案**提修改意见或补充。请输出**一份整合后的完整修订版计划**（Markdown，结构清晰），在上一轮计划基础上吸收本条意见；除非用户明确要求「完全重写 / 全新方案」，否则不要无故推翻重来。
 本回合仍以规划为主，不要主动执行工具或改文件，除非用户明确要求立即执行。`;
+
+/** 用户从侧栏「执行计划」发回正文：覆盖会话里易残留的「先计划」惯性 */
+const CHAT_PLAN_EXECUTION_PHASE_DIRECTIVE = `[Execution phase / 执行阶段 — VS Code plugin]
+The user clicked **Execute plan** in the IDE. They want implementation NOW, not another planning-only reply.
+The next [User] block is the approved plan body (possibly edited in .openclawPlan). Follow it: use tools, edit files, run commands as needed. Deliver concrete changes; avoid responding with only a new high-level plan document. If something is blocked, say so briefly and do what you can.
+用户在 IDE 中已确认**执行本计划**。下一条 [User] 为计划正文（可能已在 .openclawPlan 中编辑）。请**立即落实**：可调用工具、改文件、执行命令；以交付结果为主，不要只再输出一份「计划书」。若确有阻碍可简短说明并尽量推进。`;
 
 export type ChatStreamActivity = {
     kind: 'tool' | 'lifecycle' | 'chat' | 'session.tool';
@@ -944,7 +952,9 @@ export class OpenClawService {
         for (const m of ctx.sessionHistory || []) {
             messages.push({ role: m.role, content: m.content });
         }
-        if (request.planMode === true) {
+        if (request.planExecutionPhase === true) {
+            messages.push({ role: 'system', content: CHAT_PLAN_EXECUTION_PHASE_DIRECTIVE });
+        } else if (request.planMode === true) {
             messages.push({
                 role: 'system',
                 content:

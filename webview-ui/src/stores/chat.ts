@@ -433,7 +433,7 @@ export const useChatStore = defineStore('chat', () => {
     }
     await sendMessageToOpenClaw(
       `请按以下计划执行（以下为用户在编辑器中确认或编辑后的正文，请严格照此落实）：\n\n${t}`,
-      { skipPlanInject: true }
+      { skipPlanInject: true, planExecutionPhase: true }
     )
   }
 
@@ -461,7 +461,7 @@ export const useChatStore = defineStore('chat', () => {
 
   async function sendMessageToOpenClaw(
     text: string,
-    opts?: { skipPlanInject?: boolean }
+    opts?: { skipPlanInject?: boolean; planExecutionPhase?: boolean }
   ) {
     if (!currentSession.value) {
       ElMessage.warning('请先选择或新建一个 Gateway 会话')
@@ -507,8 +507,14 @@ export const useChatStore = defineStore('chat', () => {
       text,
       gatewaySessionKey: currentSession.value.gatewaySessionKey,
       planMode: injectPlan,
-      ...(injectPlan && isPlanRevise ? { planRevise: true } : {})
+      ...(injectPlan && isPlanRevise ? { planRevise: true } : {}),
+      ...(opts?.planExecutionPhase ? { planExecutionPhase: true } : {})
     })
+
+    /** 执行计划后切回 Agent，避免下一条仍带「先计划」预期；扩展 globalState 与 UI 同步 */
+    if (opts?.planExecutionPhase) {
+      setPlanMode(false)
+    }
   }
 
   function handleResponse(response: ChatResponse) {

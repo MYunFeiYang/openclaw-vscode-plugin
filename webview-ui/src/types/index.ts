@@ -101,6 +101,8 @@ export interface VSCodeMessage {
   level?: 'success' | 'info' | 'warning' | 'error'
   /** config：侧栏 Plan 模式默认开关（关 = Agent） */
   planMode?: boolean
+  /** Webview → 扩展：执行计划跟进的 chat.send，注入执行阶段 system 指令 */
+  planExecutionPhase?: boolean
   /** planEditorOpenFailed / planEditorDismissed 等 */
   reason?: string
   host?: string

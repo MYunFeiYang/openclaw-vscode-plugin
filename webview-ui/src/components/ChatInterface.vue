@@ -8,7 +8,7 @@
         <el-tooltip
           placement="bottom"
           :show-after="400"
-          content="Agent：直接对话执行任务。Plan：生成后先「查看计划」，主按钮会变为「执行计划」；「放弃计划」= 不执行并结束待办。有待执行时发消息=自动修订同文件；执行或放弃后再发=新建计划文件。模式会记住。"
+          content="Agent：直接对话执行任务。Plan：有待执行时可随时「执行计划」或先「查看计划」编辑；执行后会自动切回 Agent 并带「落实计划」指令。「放弃计划」= 不执行并结束待办。有待执行时发消息=自动修订同文件；执行或放弃后再发=新建计划文件。模式会记住。"
         >
           <div
             class="composer-mode-switch"
@@ -187,53 +187,36 @@
 
     <div v-if="planInEditorPending" class="plan-view-launch">
       <div class="plan-view-launch__row">
-        <template v-if="!planOpenedInEditor">
-          <el-button
-            size="small"
-            type="primary"
-            :disabled="isLoading"
-            @click="onRevealPlanForReview"
-          >
-            查看计划
-          </el-button>
-          <el-button
-            size="small"
-            text
-            :disabled="isLoading"
-            :title="PLAN_DISMISS_TITLE"
-            @click="chatStore.dismissPlanInEditor()"
-          >
-            放弃计划
-          </el-button>
-        </template>
-        <template v-else>
-          <el-button
-            size="small"
-            type="primary"
-            :disabled="isLoading"
-            title="读取当前计划文件全文，发回会话让模型按正文执行"
-            @click="chatStore.requestExecutePlanFromSidebar()"
-          >
-            执行计划
-          </el-button>
-          <el-button
-            size="small"
-            text
-            :disabled="isLoading"
-            :title="PLAN_DISMISS_TITLE"
-            @click="chatStore.dismissPlanInEditor()"
-          >
-            放弃计划
-          </el-button>
-        </template>
+        <el-button
+          size="small"
+          type="primary"
+          :disabled="isLoading"
+          title="读取当前计划文件全文，发回会话让模型按正文执行（无需先打开文件）"
+          @click="chatStore.requestExecutePlanFromSidebar()"
+        >
+          执行计划
+        </el-button>
+        <el-button
+          size="small"
+          type="primary"
+          plain
+          :disabled="isLoading"
+          @click="chatStore.revealPlanInEditor()"
+        >
+          查看计划
+        </el-button>
+        <el-button
+          size="small"
+          text
+          :disabled="isLoading"
+          :title="PLAN_DISMISS_TITLE"
+          @click="chatStore.dismissPlanInEditor()"
+        >
+          放弃计划
+        </el-button>
       </div>
       <p class="plan-view-launch__hint">
-        <template v-if="!planOpenedInEditor">
-          计划保存在 <code>.openclawPlan/</code>。点「查看计划」在主编辑区打开；若不想做这次计划，点「放弃计划」。
-        </template>
-        <template v-else>
-          改好保存后点「执行计划」。文件已在编辑器里时无需重复打开。也可用侧栏标题栏运行图标或命令「OpenClaw: 执行计划」。
-        </template>
+        计划保存在 <code>.openclawPlan/</code>。「执行计划」可随时点击；若要在主编辑区修改正文，用「查看计划」。亦可用侧栏标题栏运行图标或命令「OpenClaw: 执行计划」。
       </p>
     </div>
 
@@ -265,22 +248,6 @@ const messagesContainer = ref<HTMLElement>()
 /** 悬停说明：「放弃计划」与侧栏「取消计划编辑」一致 */
 const PLAN_DISMISS_TITLE =
   '不执行本次计划：关闭待办并收起计划标签；下次发 Plan 会新建文件（与侧栏「取消计划编辑」相同）'
-
-/** 用户已点过「查看计划」后，主操作切换为「执行计划」 */
-const planOpenedInEditor = ref(false)
-
-watch(planInEditorPending, (pending, wasPending) => {
-  if (!pending) {
-    planOpenedInEditor.value = false
-  } else if (wasPending === false) {
-    planOpenedInEditor.value = false
-  }
-})
-
-function onRevealPlanForReview() {
-  chatStore.revealPlanInEditor()
-  planOpenedInEditor.value = true
-}
 
 const globalLoadingLabel = computed(() => {
   if (!planMode.value) return 'OpenClaw 正在思考…'
