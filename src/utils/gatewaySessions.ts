@@ -8,6 +8,8 @@ export type GatewaySessionSummary = {
     title: string;
     updatedAt?: string;
     sessionId?: string;
+    /** 列表项附带摘要（若 Gateway 在 sessions.list 中返回） */
+    preview?: string;
 };
 
 export type GatewayHistoryMessage = {
@@ -121,9 +123,22 @@ export function normalizeSessionsListPayload(payload: unknown): NormalizedSessio
         const title =
             pickString(o, 'displayName', 'label', 'title', 'name', 'summary') ||
             key.slice(0, 48) + (key.length > 48 ? '…' : '');
+        const preview = pickString(
+            o,
+            'preview',
+            'snippet',
+            'lastMessage',
+            'lastUserMessage',
+            'last_user_message',
+            'topic',
+            'description',
+            'subtitle'
+        );
         const updatedAt = pickString(o, 'updatedAt', 'updated_at', 'lastActivityAt', 'ts');
         const sessionId = pickString(o, 'sessionId', 'session_id');
-        out.push({ key, title, updatedAt, sessionId });
+        const row: GatewaySessionSummary = { key, title, updatedAt, sessionId };
+        if (preview) row.preview = preview;
+        out.push(row);
     }
     return { sessions: out, activeSessionKey };
 }

@@ -11,6 +11,10 @@ import {
     type GatewaySessionSummary,
     type NormalizedSessionsList
 } from '../utils/gatewaySessions';
+import {
+    buildConversationSummaryLabel,
+    SESSION_SUMMARY_LABEL_MAX
+} from '../utils/sessionSummaryLabel';
 
 export type { GatewayHistoryMessage, GatewaySessionSummary };
 
@@ -73,6 +77,9 @@ const LAST_UI_GATEWAY_SESSION_KEY = 'openclaw.lastUiGatewaySessionKey';
 /** 由本扩展 `allocatePluginSessionKey` 分配过的 session key（可侧栏删除）；非此集合且非本地 fallback 的会话不可删 */
 const EXTENSION_CREATED_SESSION_KEYS_STATE = 'openclaw.extensionCreatedSessionKeys';
 const EXTENSION_CREATED_SESSION_KEYS_MAX = 200;
+/** 侧栏会话「总结」标题：持久化 + 尝试同步到 Gateway `sessions.patch.label` */
+const SESSION_SUMMARY_LABELS_STATE = 'openclaw.sessionSummaryLabels';
+const SESSION_SUMMARY_LABELS_MAX_KEYS = 250;
 
 export type ChatStreamActivity = {
     kind: 'tool' | 'lifecycle' | 'chat' | 'session.tool';
@@ -126,6 +133,8 @@ export class OpenClawService {
     private sessionEventsSubscribed = false;
     /** 本扩展创建的会话 key（持久化），与 `isLocalFallbackSessionKey` 一并决定侧栏是否可删 */
     private extensionCreatedSessionKeys: string[] = [];
+    /** sessionKey → 侧栏总结标题（VS Code globalState，同步 Gateway label） */
+    private sessionSummaryLabels = new Map<string, string>();
 
     constructor(private configManager: ConfigManager) {
         const stored = this.configManager.getGlobalState<unknown>(EXTENSION_CREATED_SESSION_KEYS_STATE);
@@ -134,8 +143,113 @@ export class OpenClawService {
                 (x): x is string => typeof x === 'string' && x.trim().length > 0
             );
         }
+        const sumRaw = this.configManager.getGlobalState<unknown>(SESSION_SUMMARY_LABELS_STATE);
+        if (sumRaw && typeof sumRaw === 'object' && !Array.isArray(sumRaw)) {
+            for (const [k, v] of Object.entries(sumRaw as Record<string, unknown>)) {
+                if (typeof v === 'string' && v.trim().length > 0) {
+                    this.sessionSummaryLabels.set(k.trim(), v.trim());
+                }
+            }
+        }
         this.updateUrls();
         this.configManager.onConfigChanged(() => this.updateUrls());
+    }
+
+    /** 持久化的会话总结标题（侧栏优先展示） */
+    getPersistedSessionLabel(sessionKey: string): string | undefined {
+        const k = String(sessionKey).trim();
+        if (!k) return undefined;
+        return this.sessionSummaryLabels.get(k);
+    }
+
+    /**
+     * Webview 根据当前消息算出的总结；写入 globalState 并尽力 `sessions.patch`。
+     * @returns 规范化后的 label（未写入则 undefined）
+     */
+    async applySessionSummaryFromClient(
+        sessionKey: string | undefined,
+        label: string | undefined
+    ): Promise<string | undefined> {
+        const k = typeof sessionKey === 'string' ? sessionKey.trim() : '';
+        let L = typeof label === 'string' ? label.trim() : '';
+        if (!k || !L) return undefined;
+        if (L.length > SESSION_SUMMARY_LABEL_MAX) {
+            L = `${L.slice(0, SESSION_SUMMARY_LABEL_MAX - 1)}…`;
+        }
+        if (this.sessionSummaryLabels.get(k) === L) return undefined;
+        await this.persistSessionSummaryForKey(k, L);
+        return L;
+    }
+
+    /**
+     * 根据 Gateway 历史生成总结并持久化（与 Webview 算法一致）。
+     * @returns 新写入的 label；未变化或无内容则 undefined
+     */
+    async maybeUpdateSessionSummaryFromHistory(
+        sessionKey: string,
+        messages: GatewayHistoryMessage[]
+    ): Promise<string | undefined> {
+        const k = String(sessionKey).trim();
+        if (!k) return undefined;
+        const label = buildConversationSummaryLabel(
+            messages.map((m) => ({ role: m.role, content: m.content }))
+        );
+        if (!label) return undefined;
+        if (this.sessionSummaryLabels.get(k) === label) return undefined;
+        await this.persistSessionSummaryForKey(k, label);
+        return label;
+    }
+
+    private async persistSessionSummaryForKey(sessionKey: string, label: string): Promise<void> {
+        const k = sessionKey.trim();
+        let L = label.trim();
+        if (!k || !L) return;
+        if (L.length > SESSION_SUMMARY_LABEL_MAX) {
+            L = `${L.slice(0, SESSION_SUMMARY_LABEL_MAX - 1)}…`;
+        }
+        this.sessionSummaryLabels.set(k, L);
+        while (this.sessionSummaryLabels.size > SESSION_SUMMARY_LABELS_MAX_KEYS) {
+            const first = this.sessionSummaryLabels.keys().next().value as string | undefined;
+            if (!first) break;
+            this.sessionSummaryLabels.delete(first);
+        }
+        await this.configManager.setGlobalState(
+            SESSION_SUMMARY_LABELS_STATE,
+            Object.fromEntries(this.sessionSummaryLabels)
+        );
+        void this.tryGatewayPatchSessionLabel(k, L);
+    }
+
+    private async tryGatewayPatchSessionLabel(sessionKey: string, label: string): Promise<void> {
+        if (!this.ws || !this.isConnected) return;
+        const attempts = [{ key: sessionKey, label }, { sessionKey, label }];
+        for (const params of attempts) {
+            try {
+                await this.sendGatewayRpc('sessions.patch', params as Record<string, unknown>);
+                console.log('OpenClaw: sessions.patch label ok:', sessionKey);
+                return;
+            } catch (e) {
+                const msg = (e instanceof Error ? e.message : String(e)).toLowerCase();
+                if (
+                    msg.includes('unknown method') ||
+                    msg.includes('not found') ||
+                    msg.includes('unsupported')
+                ) {
+                    return;
+                }
+                console.debug('OpenClaw: sessions.patch label retry/fail:', e);
+            }
+        }
+    }
+
+    async removePersistedSessionLabel(sessionKey: string): Promise<void> {
+        const k = String(sessionKey).trim();
+        if (!k || !this.sessionSummaryLabels.has(k)) return;
+        this.sessionSummaryLabels.delete(k);
+        await this.configManager.setGlobalState(
+            SESSION_SUMMARY_LABELS_STATE,
+            Object.fromEntries(this.sessionSummaryLabels)
+        );
     }
 
     /**
@@ -833,6 +947,8 @@ export class OpenClawService {
     /** Gateway 会话列表（sessions.list）。须已 WebSocket 连接。 */
     async listGatewaySessions(): Promise<NormalizedSessionsList> {
         const attempts: Record<string, unknown>[] = [
+            { limit: 200, includeDerivedTitles: true, includeLastMessage: true },
+            { limit: 200, includeDerivedTitles: true },
             { limit: 200, messageLimit: 0 },
             { limit: 200 },
             {}
@@ -995,6 +1111,7 @@ export class OpenClawService {
         if (this.isLocalFallbackSessionKey(sessionKey)) {
             await clearPluginIfMatch();
             await this.forgetExtensionCreatedSession(sessionKey);
+            await this.removePersistedSessionLabel(sessionKey);
             console.log('OpenClaw: 本地占位会话，跳过 Gateway sessions.delete:', sessionKey);
             return;
         }
@@ -1006,6 +1123,7 @@ export class OpenClawService {
                 await this.sendGatewayRpc('sessions.delete', params as Record<string, unknown>);
                 await clearPluginIfMatch();
                 await this.forgetExtensionCreatedSession(sessionKey);
+                await this.removePersistedSessionLabel(sessionKey);
                 return;
             } catch (e) {
                 lastErr = e instanceof Error ? e : new Error(String(e));
@@ -1013,6 +1131,7 @@ export class OpenClawService {
                     console.warn('OpenClaw: sessions.delete 视为已清理（服务端无此会话）:', lastErr.message);
                     await clearPluginIfMatch();
                     await this.forgetExtensionCreatedSession(sessionKey);
+                    await this.removePersistedSessionLabel(sessionKey);
                     return;
                 }
             }

@@ -33,6 +33,24 @@ function syncOpenclawGatewayContext(connected: boolean): void {
     void vscode.commands.executeCommand('setContext', 'openclaw.gatewayConnected', connected);
 }
 
+/** 优先在 OpenClaw 侧栏 Webview 顶部统一展示；未打开侧栏时用 VS Code 原生通知 */
+function notifyOpenClawUi(
+    view: OpenClawMainViewProvider,
+    level: 'success' | 'info' | 'warning' | 'error',
+    message: string
+): void {
+    if (view.tryPostUiToast(level, message)) {
+        return;
+    }
+    if (level === 'error') {
+        void vscode.window.showErrorMessage(message, '知道了');
+    } else if (level === 'warning') {
+        void vscode.window.showWarningMessage(message, '知道了');
+    } else {
+        void vscode.window.showInformationMessage(message, '知道了');
+    }
+}
+
 export function activate(context: vscode.ExtensionContext) {
     console.log('OpenClaw VSCode extension is now active!');
 
@@ -65,11 +83,15 @@ export function activate(context: vscode.ExtensionContext) {
     const connectCommand = vscode.commands.registerCommand('openclawNode.connect', async () => {
         try {
             await openClawService.connect();
-            void vscode.window.showInformationMessage('已连接 OpenClaw Gateway', '知道了');
+            notifyOpenClawUi(mainViewProvider, 'success', '已连接 OpenClaw Gateway');
             mainViewProvider.notifyGatewayConnected();
             refreshOpenclawStatusBar();
         } catch (error) {
-            void vscode.window.showErrorMessage(`连接失败: ${error}`, '知道了');
+            notifyOpenClawUi(
+                mainViewProvider,
+                'error',
+                `连接失败: ${error instanceof Error ? error.message : String(error)}`
+            );
         }
     });
 
@@ -77,7 +99,7 @@ export function activate(context: vscode.ExtensionContext) {
         await openClawService.disconnect();
         mainViewProvider.notifyGatewayDisconnected();
         refreshOpenclawStatusBar();
-        void vscode.window.showInformationMessage('已断开 OpenClaw', '知道了');
+        notifyOpenClawUi(mainViewProvider, 'info', '已断开 OpenClaw');
     });
 
     const showChatCommand = vscode.commands.registerCommand('openclawNode.showChat', async () => {
@@ -109,31 +131,31 @@ export function activate(context: vscode.ExtensionContext) {
     const toggleAutocompleteCommand = vscode.commands.registerCommand('openclawNode.toggleAutocomplete', async () => {
         const currentState = configManager.get('enableAutocomplete');
         await configManager.set('enableAutocomplete', !currentState);
-        void vscode.window.showInformationMessage(
-            `Autocomplete ${!currentState ? 'enabled' : 'disabled'}`,
-            '知道了'
+        notifyOpenClawUi(
+            mainViewProvider,
+            'info',
+            !currentState ? '已开启实时代码补全' : '已关闭实时代码补全'
         );
     });
 
     const newChatSessionCommand = vscode.commands.registerCommand('openclawNode.newChatSession', async () => {
         try {
             if (!openClawService.getConnectionStatus()) {
-                void vscode.window.showWarningMessage(
-                    '请先点击侧栏「连接」连接 Gateway，再新建会话。',
-                    '知道了'
+                notifyOpenClawUi(
+                    mainViewProvider,
+                    'warning',
+                    '请先点击侧栏「连接」连接 Gateway，再新建会话。'
                 );
                 return;
             }
             const newKey = await openClawService.createSessionOnGateway('OpenClaw VS Code');
             await mainViewProvider.pushGatewaySessionsAfterNewKey(newKey);
-            void vscode.window.showInformationMessage(
-                '已在 OpenClaw Gateway 创建新会话，列表已刷新。',
-                '知道了'
-            );
+            notifyOpenClawUi(mainViewProvider, 'success', '已在 OpenClaw Gateway 创建新会话，列表已刷新。');
         } catch (e) {
-            void vscode.window.showErrorMessage(
-                `新建 Gateway 会话失败: ${e instanceof Error ? e.message : String(e)}`,
-                '知道了'
+            notifyOpenClawUi(
+                mainViewProvider,
+                'error',
+                `新建 Gateway 会话失败: ${e instanceof Error ? e.message : String(e)}`
             );
         }
     });

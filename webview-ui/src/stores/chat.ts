@@ -3,7 +3,11 @@ import { ref } from 'vue'
 import { Message, Session, ChatResponse, CodeBlock } from '../types'
 import { sendMessage, onMessage } from '../utils/vscode'
 import { ElMessage } from '../utils/el-message-dismiss'
-import { formatSessionListTitle } from '../utils/sessionDisplay'
+import {
+  extractFirstUserHintFromMessages,
+  formatSessionListTitle
+} from '../utils/sessionDisplay'
+import { buildConversationSummaryLabel } from '../utils/sessionSummaryLabel'
 
 export type MainTab = 'sessions' | 'chat' | 'settings'
 
@@ -20,26 +24,67 @@ export const useChatStore = defineStore('chat', () => {
     activeMainTab.value = tab
   }
 
+  function refreshSessionDisplayTitle(s: Session) {
+    const hint = extractFirstUserHintFromMessages(s.messages)
+    s.title = formatSessionListTitle({
+      key: s.gatewaySessionKey,
+      title: s.gatewayListTitle,
+      updatedAt: s.updatedAt.toISOString(),
+      preview: s.gatewayListPreview,
+      contentHint: hint,
+      persistedSummary: s.persistedSummary
+    })
+  }
+
+  /** 根据当前消息生成总结并发扩展持久化（与扩展内算法一致） */
+  function maybePersistSessionSummary(s: Session) {
+    const label = buildConversationSummaryLabel(s.messages)
+    if (!label) return
+    if (label === s.persistedSummary) return
+    sendMessage('persistSessionSummary', { gatewaySessionKey: s.gatewaySessionKey, label })
+  }
+
   function sessionFromGatewayRow(row: {
     key: string
     title?: string
     updatedAt?: string
     canDelete?: boolean
+    preview?: string
+    persistedSummary?: string
   }): Session {
-    return {
+    const updatedAt = row.updatedAt ? new Date(row.updatedAt) : new Date()
+    const sess: Session = {
       id: row.key,
       gatewaySessionKey: row.key,
-      title: formatSessionListTitle(row),
+      gatewayListTitle: row.title,
+      gatewayListPreview: row.preview,
+      persistedSummary: row.persistedSummary,
+      title: '',
       messages: [],
       createdAt: new Date(),
-      updatedAt: row.updatedAt ? new Date(row.updatedAt) : new Date(),
+      updatedAt,
       historyLoaded: false,
       canDelete: row.canDelete === true
     }
+    sess.title = formatSessionListTitle({
+      key: row.key,
+      title: row.title,
+      updatedAt: row.updatedAt,
+      preview: row.preview,
+      persistedSummary: row.persistedSummary
+    })
+    return sess
   }
 
   function applyGatewaySessionList(
-    rows: Array<{ key: string; title?: string; updatedAt?: string; canDelete?: boolean }>,
+    rows: Array<{
+      key: string
+      title?: string
+      updatedAt?: string
+      canDelete?: boolean
+      preview?: string
+      persistedSummary?: string
+    }>,
     preferKey?: string | null
   ) {
     let rowsIn = rows
@@ -85,6 +130,8 @@ export const useChatStore = defineStore('chat', () => {
       timestamp: new Date(m.timestamp)
     }))
     s.historyLoaded = true
+    refreshSessionDisplayTitle(s)
+    maybePersistSessionSummary(s)
     if (currentSession.value?.gatewaySessionKey === gatewaySessionKey) {
       currentSession.value = s
     }
@@ -103,6 +150,19 @@ export const useChatStore = defineStore('chat', () => {
         case 'workspaceFiles':
           workspaceFiles.value = message.files || []
           break
+        case 'extensionToast': {
+          const text =
+            typeof message.message === 'string' && message.message.trim()
+              ? message.message.trim()
+              : ''
+          if (!text) break
+          const level = message.level
+          if (level === 'success') ElMessage.success(text)
+          else if (level === 'warning') ElMessage.warning(text)
+          else if (level === 'error') ElMessage.error(text)
+          else ElMessage.info(text)
+          break
+        }
         case 'selectTab':
           if (message.tab === 'sessions' || message.tab === 'chat' || message.tab === 'settings') {
             setActiveMainTab(message.tab)
@@ -132,6 +192,20 @@ export const useChatStore = defineStore('chat', () => {
           }
           const items = Array.isArray(message.messages) ? message.messages : []
           mergeHistory(key, items)
+          break
+        }
+        case 'sessionPersistedLabel': {
+          const key = typeof message.gatewaySessionKey === 'string' ? message.gatewaySessionKey : ''
+          const label = typeof message.label === 'string' ? message.label : ''
+          if (!key || !label) break
+          const s = sessions.value.find((x) => x.gatewaySessionKey === key)
+          if (s) {
+            s.persistedSummary = label
+            refreshSessionDisplayTitle(s)
+            if (currentSession.value?.gatewaySessionKey === key) {
+              currentSession.value = s
+            }
+          }
           break
         }
         case 'gatewaySessionCreated': {
@@ -256,10 +330,8 @@ export const useChatStore = defineStore('chat', () => {
       })
     }
     s.updatedAt = new Date()
-
-    if (s.messages.length === 2) {
-      s.title = s.messages[0].content.slice(0, 30) + '...'
-    }
+    refreshSessionDisplayTitle(s)
+    maybePersistSessionSummary(s)
   }
 
   async function sendMessageToOpenClaw(text: string) {
@@ -284,6 +356,8 @@ export const useChatStore = defineStore('chat', () => {
       streamActivity: []
     })
     currentSession.value.updatedAt = new Date()
+    refreshSessionDisplayTitle(currentSession.value)
+    maybePersistSessionSummary(currentSession.value)
 
     isLoading.value = true
 
@@ -308,11 +382,8 @@ export const useChatStore = defineStore('chat', () => {
 
     currentSession.value.messages.push(assistantMessage)
     currentSession.value.updatedAt = new Date()
-
-    if (currentSession.value.messages.length === 2) {
-      currentSession.value.title =
-        currentSession.value.messages[0].content.slice(0, 30) + '...'
-    }
+    refreshSessionDisplayTitle(currentSession.value)
+    maybePersistSessionSummary(currentSession.value)
   }
 
   function handleError(error: string) {

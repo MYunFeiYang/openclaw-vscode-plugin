@@ -36,6 +36,12 @@ export interface Session {
   historyLoaded?: boolean
   /** 仅扩展创建或白名单内的会话可从侧栏删除（由扩展下发） */
   canDelete?: boolean
+  /** sessions.list 中的标题/displayName（用于与首条用户消息合并成侧栏文案） */
+  gatewayListTitle?: string
+  /** sessions.list 中的 preview/snippet 等（若 Gateway 提供） */
+  gatewayListPreview?: string
+  /** 扩展持久化的内容总结标题（优先展示） */
+  persistedSummary?: string
 }
 
 export interface ChatRequest {
@@ -71,14 +77,26 @@ export interface VSCodeMessage {
   /** Extension → webview: switch main UI tab */
   tab?: 'sessions' | 'chat' | 'settings'
   /** Gateway sync: session rows */
-  sessions?: Array<{ key: string; title?: string; updatedAt?: string; canDelete?: boolean }>
+  sessions?: Array<{
+    key: string
+    title?: string
+    updatedAt?: string
+    canDelete?: boolean
+    preview?: string
+    persistedSummary?: string
+  }>
   error?: string
   preferSessionKey?: string | null
+  /** sessionPersistedLabel / history / chat */
   gatewaySessionKey?: string
+  /** sessionPersistedLabel */
+  label?: string
   messages?: Array<{ role: 'user' | 'assistant'; content: string; timestamp: string }>
   key?: string
   kind?: string
   /** 流式「过程」条目的 Markdown 正文 */
   body?: string
   codeBlocks?: CodeBlock[]
+  /** 扩展 → Webview：与侧栏内 ElMessage 同位置展示 */
+  level?: 'success' | 'info' | 'warning' | 'error'
 }

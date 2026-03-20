@@ -78,12 +78,8 @@ function onVsMessage(event: MessageEvent) {
         : msg.success
           ? '成功'
           : '失败'
+    // 仅用下方 el-alert 展示全文，避免与 ElMessage 重复弹相同内容
     testDetail.value = text
-    ElMessage({
-      message: text.length > 120 ? text.slice(0, 120) + '…' : text,
-      type: msg.success ? 'success' : 'error',
-      duration: 5000
-    })
     return
   }
 

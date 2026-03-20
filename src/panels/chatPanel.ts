@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { OpenClawService, ChatRequest } from '../services/openclawService';
-import type { NormalizedSessionsList } from '../utils/gatewaySessions';
+import type { GatewaySessionSummary, NormalizedSessionsList } from '../utils/gatewaySessions';
 
 /** Right secondary-sidebar webview: sessions + chat as UI tabs inside one view. */
 export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
@@ -83,6 +83,12 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
                     case 'deleteGatewaySession':
                         await this.handleDeleteGatewaySession(message.gatewaySessionKey);
                         break;
+                    case 'persistSessionSummary':
+                        await this.handlePersistSessionSummary(
+                            typeof message.gatewaySessionKey === 'string' ? message.gatewaySessionKey : '',
+                            typeof message.label === 'string' ? message.label : ''
+                        );
+                        break;
                 }
             },
             null,
@@ -130,6 +136,25 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
 
     private post(m: unknown): void {
         void this._view?.webview.postMessage(m);
+    }
+
+    /**
+     * 在侧栏 Webview 内用与全局一致的 ElMessage 位置展示；视图未就绪时返回 false，由调用方回退 VS Code 原生通知。
+     */
+    tryPostUiToast(level: 'success' | 'info' | 'warning' | 'error', message: string): boolean {
+        if (!this._view) {
+            return false;
+        }
+        const text = String(message).trim();
+        if (!text) {
+            return false;
+        }
+        void this._view.webview.postMessage({
+            type: 'extensionToast',
+            level,
+            message: text
+        });
+        return true;
     }
 
     private async handleSendMessage(text: string | undefined, gatewaySessionKey: string | undefined) {
@@ -317,19 +342,31 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
      * 若 `preferKey` 不在 Gateway 返回的列表中，前置占位行，避免 Webview 自行推断可删性。
      */
     private mapSessionsPayloadForWebview(
-        sorted: ReadonlyArray<{ key: string; title?: string; updatedAt?: string }>,
+        sorted: ReadonlyArray<GatewaySessionSummary>,
         preferKey?: string | null
-    ): Array<{ key: string; title?: string; updatedAt?: string; canDelete: boolean }> {
+    ): Array<{
+        key: string;
+        title?: string;
+        updatedAt?: string;
+        preview?: string;
+        persistedSummary?: string;
+        canDelete: boolean;
+    }> {
         const oc = this.openClawService;
         const pref =
             preferKey != null && String(preferKey).trim().length > 0 ? String(preferKey).trim() : '';
         const keys = new Set(sorted.map((s) => s.key));
-        const rows = sorted.map((s) => ({
-            key: s.key,
-            title: s.title,
-            updatedAt: s.updatedAt,
-            canDelete: oc.canDeleteSessionFromSidebar(s.key)
-        }));
+        const rows = sorted.map((s) => {
+            const persisted = oc.getPersistedSessionLabel(s.key);
+            return {
+                key: s.key,
+                title: s.title,
+                updatedAt: s.updatedAt,
+                ...(s.preview ? { preview: s.preview } : {}),
+                ...(persisted ? { persistedSummary: persisted } : {}),
+                canDelete: oc.canDeleteSessionFromSidebar(s.key)
+            };
+        });
         if (pref && !keys.has(pref)) {
             return [
                 {
@@ -396,6 +433,17 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
                 gatewaySessionKey,
                 messages
             });
+            const updated = await this.openClawService.maybeUpdateSessionSummaryFromHistory(
+                gatewaySessionKey,
+                messages
+            );
+            if (updated) {
+                this.post({
+                    type: 'sessionPersistedLabel',
+                    gatewaySessionKey,
+                    label: updated
+                });
+            }
         } catch (e) {
             const msg = e instanceof Error ? e.message : String(e);
             this.post({
@@ -403,6 +451,20 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
                 gatewaySessionKey,
                 messages: [],
                 error: msg
+            });
+        }
+    }
+
+    private async handlePersistSessionSummary(gatewaySessionKey: string, label: string): Promise<void> {
+        if (!gatewaySessionKey.trim() || !label.trim()) {
+            return;
+        }
+        const applied = await this.openClawService.applySessionSummaryFromClient(gatewaySessionKey, label);
+        if (applied) {
+            this.post({
+                type: 'sessionPersistedLabel',
+                gatewaySessionKey,
+                label: applied
             });
         }
     }

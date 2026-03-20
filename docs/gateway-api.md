@@ -29,7 +29,7 @@
 |------|-------------|------|
 | 握手 | `connect`（`req`） | 含 device auth v2、token、scopes、**`caps` 含 `tool-events`**（侧栏工具过程依赖此项） |
 | 会话事件（工具过程） | `sessions.subscribe` / `sessions.unsubscribe`（`req`） | 连接成功后订阅，**否则收不到 Gateway 镜像的 `session.tool`**；断开时取消订阅 |
-| 会话列表 | `sessions.list`（`req`） | 解析返回中的 `key` / `sessionKey`、`title` / `label`、`updatedAt` 等（实现见 `gatewaySessions.ts`） |
+| 会话列表 | `sessions.list`（`req`） | 解析返回中的 `key` / `sessionKey`、`displayName` / `title` / `label`、`updatedAt` 等；优先请求 **`includeDerivedTitles`** / **`includeLastMessage`**（OpenClaw 会从 transcript 推导标题/末条预览，按会话读盘，大仓库请配合 `limit`）。另有 **`preview` / `snippet` / `lastMessage` 等** 字段会下发 Webview。侧栏 **持久化总结** 存 `openclaw.sessionSummaryLabels`，并尽力 **`sessions.patch`** 写回 **`label`**（与官方 `SessionsPatchParamsSchema` 一致）。 |
 | 历史 | `chat.history`（`req`） | `sessionKey` + 可选 `limit`；失败时回退 **`sessions.preview`** |
 | 新建会话 | `sessions.create`（`req`） | **`allocatePluginSessionKey`**（`params: { label }` / `displayName` 回退等）：侧栏「新建」会先 `reset` 再调用；**连接后**若尚无持久化 `pluginSessionKey`，扩展会先 **`sessions.list`** 按与侧栏相同规则**复用已有会话**，**不会**在已有会话时自动 create；仅列表空或 list 失败时才 `sessions.create`。返回的 **`key`** 即 `sessionKey` |
 | 删除会话 | `sessions.delete`（`req`） | `sessionKey`（或兼容字段名，见 `openclawService`）。**本地占位** `openclaw-vscode-<16位hex>` 不调用 RPC；若 RPC 报「会话不存在」亦视为成功并刷新列表。**侧栏删除**仅限本扩展创建过的 key（持久化 **`openclaw.extensionCreatedSessionKeys`** + 上述 fallback 模式）；其它 Gateway 会话不可从 VS Code 侧栏删。 |

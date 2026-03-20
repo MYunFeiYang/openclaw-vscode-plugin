@@ -4,7 +4,13 @@
 import { ElMessage as EP } from 'element-plus'
 import type { MessageParams } from 'element-plus'
 
-const DEFAULTS = { showClose: true, duration: 5000 } as const
+/** 侧栏内所有 Message 统一：顶部居中偏下，避免与底部输入区抢视觉 */
+const DEFAULTS = {
+    showClose: true,
+    duration: 5000,
+    placement: 'top' as const,
+    offset: 24
+} as const
 
 function withDismissDefaults(params?: MessageParams): MessageParams {
     if (params == null) {
@@ -16,7 +22,9 @@ function withDismissDefaults(params?: MessageParams): MessageParams {
     return {
         ...DEFAULTS,
         ...params,
-        showClose: params.showClose !== false
+        showClose: params.showClose !== false,
+        placement: params.placement ?? DEFAULTS.placement,
+        offset: params.offset ?? DEFAULTS.offset
     }
 }
 
