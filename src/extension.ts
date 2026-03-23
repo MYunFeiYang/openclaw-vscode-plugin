@@ -124,6 +124,16 @@ export function activate(context: vscode.ExtensionContext) {
                     value: 'revealPlan'
                 },
                 { label: '$(run) 执行计划（从编辑区）', detail: '用 Plan 模式生成计划后，在编辑器中改完再执行', value: 'executePlan' },
+                {
+                    label: '$(wand) 用 OpenClaw 编辑选区',
+                    detail: '选中代码后可用；打开侧栏并发送修改说明',
+                    value: 'editSelection'
+                },
+                {
+                    label: '$(refresh) 重载项目规则缓存',
+                    detail: '重新读取 .openclaw/rules.md / OPENCLAW.md',
+                    value: 'reloadRules'
+                },
                 { label: '$(settings-gear) 连接与设置', detail: 'Host / Port / Token，WebSocket 测试连接', value: 'settings' }
             ],
             { placeHolder: 'OpenClaw' }
@@ -133,6 +143,12 @@ export function activate(context: vscode.ExtensionContext) {
         else if (pick?.value === 'chat') await vscode.commands.executeCommand('openclawNode.showChat');
         else if (pick?.value === 'executePlan')
             await vscode.commands.executeCommand('openclawNode.executePlanFromEditor');
+        else if (pick?.value === 'revealPlan')
+            await vscode.commands.executeCommand('openclawNode.revealPlanFile');
+        else if (pick?.value === 'editSelection')
+            await vscode.commands.executeCommand('openclawNode.editSelectionWithOpenClaw');
+        else if (pick?.value === 'reloadRules')
+            await vscode.commands.executeCommand('openclawNode.reloadOpenclawRules');
         else if (pick?.value === 'settings') await vscode.commands.executeCommand('openclawNode.openSettings');
     });
 
@@ -160,6 +176,34 @@ export function activate(context: vscode.ExtensionContext) {
     const revealPlanFileCommand = vscode.commands.registerCommand('openclawNode.revealPlanFile', async () => {
         await mainViewProvider.revealPlanInEditorCommand();
     });
+
+    const reloadOpenclawRulesCommand = vscode.commands.registerCommand('openclawNode.reloadOpenclawRules', () => {
+        openClawService.clearWorkspaceRulesCache();
+        void vscode.window.showInformationMessage(
+            'OpenClaw 规则缓存已清空；下一条消息将重新读取 .openclaw/rules.md 或 OPENCLAW.md。'
+        );
+    });
+
+    const editSelectionWithOpenClawCommand = vscode.commands.registerCommand(
+        'openclawNode.editSelectionWithOpenClaw',
+        async () => {
+            const ed = vscode.window.activeTextEditor;
+            if (!ed || ed.selection.isEmpty) {
+                void vscode.window.showWarningMessage('请先选中要编辑的代码。');
+                return;
+            }
+            const code = ed.document.getText(ed.selection);
+            const instr = await vscode.window.showInputBox({
+                title: 'OpenClaw',
+                prompt: '说明要如何修改选区（将连同选区一并作为上下文发送）'
+            });
+            if (!instr?.trim()) return;
+            const prompt = `User instruction (edit the following selected code):\n${instr.trim()}\n\nSelected code:\n\`\`\`\n${code}\n\`\`\`\n`;
+            await mainViewProvider.reveal(false);
+            mainViewProvider.focusChatTab();
+            mainViewProvider.submitChatFromExtension(prompt);
+        }
+    );
 
     const newChatSessionCommand = vscode.commands.registerCommand('openclawNode.newChatSession', async () => {
         try {
@@ -200,7 +244,9 @@ export function activate(context: vscode.ExtensionContext) {
         newChatSessionCommand,
         executePlanFromEditorCommand,
         cancelPlanEditorCommand,
-        revealPlanFileCommand
+        revealPlanFileCommand,
+        reloadOpenclawRulesCommand,
+        editSelectionWithOpenClawCommand
     );
 
     try {

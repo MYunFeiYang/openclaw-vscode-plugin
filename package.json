@@ -2,7 +2,7 @@
   "name": "openclaw-vscode",
   "displayName": "OpenClaw AI Assistant",
   "description": "VSCode plugin for OpenClaw AI coding assistant with Cursor-style interactions",
-  "version": "0.1.0-20260320174805",
+  "version": "0.1.0-20260323141849",
   "publisher": "openclaw",
   "engines": {
     "vscode": "^1.93.0"
@@ -30,6 +30,8 @@
     "onCommand:openclawNode.executePlanFromEditor",
     "onCommand:openclawNode.cancelPlanEditor",
     "onCommand:openclawNode.revealPlanFile",
+    "onCommand:openclawNode.reloadOpenclawRules",
+    "onCommand:openclawNode.editSelectionWithOpenClaw",
     "onView:openclawNode.main",
     "onView:openclawNode.activityLauncher"
   ],
@@ -103,6 +105,18 @@
         "category": "OpenClaw",
         "shortTitle": "查看计划",
         "icon": "$(file-text)"
+      },
+      {
+        "command": "openclawNode.reloadOpenclawRules",
+        "title": "重载项目规则缓存",
+        "category": "OpenClaw",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "openclawNode.editSelectionWithOpenClaw",
+        "title": "用 OpenClaw 编辑选区…",
+        "category": "OpenClaw",
+        "icon": "$(wand)"
       }
     ],
     "viewsContainers": {
@@ -227,6 +241,55 @@
           "minimum": 60,
           "maximum": 7200,
           "description": "How long to wait for a chat reply (seconds). Timer resets when Gateway sends in-progress chat/agent events. Increase if models or tools run longer."
+        },
+        "openclaw.maxSelectedChars": {
+          "type": "number",
+          "default": 2000,
+          "minimum": 200,
+          "maximum": 200000,
+          "description": "Max characters of editor selection sent as [Context] Selected code (per message)."
+        },
+        "openclaw.maxWorkspaceFilesInPrompt": {
+          "type": "number",
+          "default": 20,
+          "minimum": 0,
+          "maximum": 500,
+          "description": "Max workspace file paths listed in [Context] sample list per message."
+        },
+        "openclaw.maxAttachedFileChars": {
+          "type": "number",
+          "default": 16000,
+          "minimum": 500,
+          "maximum": 500000,
+          "description": "Max UTF-8 characters read per manually attached file (remainder truncated)."
+        },
+        "openclaw.maxAttachedFilesPerMessage": {
+          "type": "number",
+          "default": 5,
+          "minimum": 1,
+          "maximum": 20,
+          "description": "Max files that can be attached to one chat message (picker + send)."
+        },
+        "openclaw.maxSearchScanFiles": {
+          "type": "number",
+          "default": 120,
+          "minimum": 10,
+          "maximum": 2000,
+          "description": "Max files scanned when attaching workspace search hits to chat context."
+        },
+        "openclaw.maxSearchCharsPerHit": {
+          "type": "number",
+          "default": 1200,
+          "minimum": 200,
+          "maximum": 50000,
+          "description": "Max characters per search hit snippet."
+        },
+        "openclaw.maxSearchTotalChars": {
+          "type": "number",
+          "default": 10000,
+          "minimum": 500,
+          "maximum": 200000,
+          "description": "Max total characters for all search snippets in one message."
         }
       }
     }

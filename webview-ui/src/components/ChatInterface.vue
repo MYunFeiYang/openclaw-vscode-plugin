@@ -68,6 +68,10 @@
               <el-icon class="dropdown-item-icon"><Download /></el-icon>
               导出为文本…
             </el-dropdown-item>
+            <el-dropdown-item command="heuristicApply" :disabled="!currentSession?.messages?.length">
+              <el-icon class="dropdown-item-icon"><Document /></el-icon>
+              解析最近回复并应用文件…
+            </el-dropdown-item>
           </el-dropdown-menu>
         </template>
       </el-dropdown>
@@ -230,6 +234,87 @@
     </div>
 
     <div class="chat-input-container">
+      <div
+        v-if="pendingAttachedFiles.length || pendingSearchContextBlob"
+        class="pending-context-bar"
+      >
+        <span class="pending-context-label">待发送上下文：</span>
+        <el-tag
+          v-for="f in pendingAttachedFiles"
+          :key="f.path"
+          size="small"
+          closable
+          class="pending-tag"
+          @close="chatStore.removePendingAttachment(f.path)"
+        >
+          {{ f.path || '(file)' }}
+        </el-tag>
+        <el-tag
+          v-if="pendingSearchContextBlob"
+          size="small"
+          type="info"
+          closable
+          class="pending-tag"
+          @close="chatStore.clearPendingSearchContext()"
+        >
+          工作区搜索
+        </el-tag>
+      </div>
+      <div v-if="currentSession" class="chat-model-toolbar">
+        <el-select
+          :model-value="sessionModelId"
+          class="chat-model-select"
+          size="small"
+          filterable
+          clearable
+          allow-create
+          default-first-option
+          placeholder="模型（Gateway 默认）"
+          :disabled="isLoading"
+          @update:model-value="onSessionModelChange"
+        >
+          <el-option
+            v-for="m in gatewayModels"
+            :key="m.id"
+            :label="modelOptionLabel(m)"
+            :value="m.id"
+          />
+        </el-select>
+        <el-button
+          size="small"
+          text
+          type="primary"
+          :disabled="gatewayModelsLoading"
+          @click="chatStore.refreshGatewayModels()"
+        >
+          {{ gatewayModelsLoading ? '加载模型…' : '刷新模型' }}
+        </el-button>
+        <span
+          v-if="gatewayModelsListError"
+          class="chat-model-err"
+          :title="gatewayModelsListError"
+        >
+          列表不可用
+        </span>
+      </div>
+      <div class="chat-input-toolbar">
+        <el-button
+          size="small"
+          text
+          :disabled="isLoading"
+          @click="chatStore.pickAttachedFiles()"
+        >
+          附加文件
+        </el-button>
+        <el-button
+          size="small"
+          text
+          :disabled="isLoading"
+          @click="chatStore.promptWorkspaceSearch()"
+        >
+          工作区搜索
+        </el-button>
+      </div>
       <ChatInput
         :composer-mode="planMode ? 'plan' : 'agent'"
         :plan-revise="planMode && planInEditorPending"
@@ -249,11 +334,34 @@ import { useChatStore } from '../stores/chat'
 import type { CodeBlock, Message } from '../types'
 import ChatInput from './ChatInput.vue'
 import { ElMessage } from '../utils/el-message-dismiss'
+import { sendMessage } from '../utils/vscode'
 import Prism from 'prismjs'
 import 'prismjs/themes/prism-tomorrow.css'
 
 const chatStore = useChatStore()
-const { currentSession, isLoading, planMode, planInEditorPending } = storeToRefs(chatStore)
+const {
+  currentSession,
+  isLoading,
+  planMode,
+  planInEditorPending,
+  pendingAttachedFiles,
+  pendingSearchContextBlob,
+  gatewayModels,
+  gatewayModelsLoading,
+  gatewayModelsListError
+} = storeToRefs(chatStore)
+
+const sessionModelId = computed(() => currentSession.value?.preferredModel ?? '')
+
+function onSessionModelChange(v: string | number | boolean | undefined | null) {
+  const s = typeof v === 'string' ? v : v != null ? String(v) : ''
+  chatStore.setCurrentSessionModel(s)
+}
+
+function modelOptionLabel(m: { id: string; name: string; provider: string }) {
+  const p = m.provider ? ` · ${m.provider}` : ''
+  return `${m.name}${p}`
+}
 const messagesContainer = ref<HTMLElement>()
 
 /** 悬停说明：「放弃计划」与侧栏「取消计划编辑」一致 */
@@ -284,6 +392,7 @@ function foldAssistantReply(message: Message): boolean {
 function handleHeaderCommand(cmd: string) {
   if (cmd === 'clear') clearCurrentSession()
   else if (cmd === 'export') exportSession()
+  else if (cmd === 'heuristicApply') chatStore.requestHeuristicApplyLastAssistant()
 }
 
 /** 距底部小于此值视为「在底部」，流式输出时才自动滚到底 */
@@ -452,7 +561,7 @@ function formatAssistantMarkdown(raw: string, codeBlocks?: CodeBlock[]): string 
       fenceIdx += 1
       if (!block) return pre
       const label = escapeHtml((block.language || p.lang || 'text').toUpperCase())
-      const actions = `<div class="md-fence-actions" role="toolbar" aria-label="复制代码块"><span class="md-fence-lang">${label}</span><button type="button" class="md-fence-btn" data-code-action="copy" data-fence-idx="${idx}">复制</button></div>`
+      const actions = `<div class="md-fence-actions" role="toolbar" aria-label="代码块操作"><span class="md-fence-lang">${label}</span><button type="button" class="md-fence-btn" data-code-action="copy" data-fence-idx="${idx}">复制</button><button type="button" class="md-fence-btn" data-code-action="insert" data-fence-idx="${idx}">插入光标</button><button type="button" class="md-fence-btn" data-code-action="replace" data-fence-idx="${idx}">替换选区</button></div>`
       return pre + actions
     })
     .join('')
@@ -495,7 +604,13 @@ function onFenceActionClick(ev: MouseEvent, message: Message) {
   const idx = Number(btn.getAttribute('data-fence-idx'))
   const block = message.codeBlocks?.[idx]
   if (!block || Number.isNaN(idx)) return
-  if (action === 'copy') copyCode(block.code)
+  if (action === 'copy') {
+    copyCode(block.code)
+    return
+  }
+  if (action === 'insert' || action === 'replace') {
+    sendMessage('applyCodeBlock', { action, code: block.code })
+  }
 }
 
 function clearCurrentSession() {
@@ -1043,6 +1158,56 @@ details.assistant-reply-fold[open] > .assistant-reply-fold__summary .assistant-r
   padding: 1px 4px;
   border-radius: 3px;
   background: var(--vscode-textCodeBlock-background, rgba(127, 127, 127, 0.15));
+}
+
+.pending-context-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px 0;
+  font-size: 11px;
+  color: var(--vscode-descriptionForeground);
+}
+
+.pending-context-label {
+  flex-shrink: 0;
+}
+
+.pending-tag {
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chat-model-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px 0;
+}
+
+.chat-model-select {
+  min-width: 140px;
+  max-width: 240px;
+  flex: 1;
+}
+
+.chat-model-err {
+  font-size: 11px;
+  color: var(--vscode-errorForeground, #f14c4c);
+  max-width: 100px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-input-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px 10px 0;
 }
 
 .chat-input-container {

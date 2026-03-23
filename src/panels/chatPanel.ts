@@ -6,6 +6,7 @@ import {
 } from '../services/openclawService';
 import { PlanInEditorController } from '../services/planInEditorController';
 import type { GatewaySessionSummary, NormalizedSessionsList } from '../utils/gatewaySessions';
+import { parseProposedPatchesFromAssistantMarkdown } from '../utils/heuristicPatches';
 
 /** Right secondary-sidebar webview: sessions + chat as UI tabs inside one view. */
 export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
@@ -82,6 +83,9 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
                     case 'getConfig':
                         await this.handleGetConfig();
                         break;
+                    case 'fetchGatewayModels':
+                        await this.pushGatewayModelsToWebview();
+                        break;
                     case 'setChatPlanMode':
                         await this.handleSetChatPlanMode(
                             (message as { value?: unknown }).value === true
@@ -91,9 +95,10 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
                         await this.handleSyncGatewaySessions();
                         break;
                     case 'rememberGatewaySession':
-                        await this.openClawService.rememberGatewaySessionSelection(
-                            typeof message.gatewaySessionKey === 'string' ? message.gatewaySessionKey : ''
-                        );
+                        await this.handleRememberGatewaySession(message as Record<string, unknown>);
+                        break;
+                    case 'setSessionModel':
+                        await this.handleSetSessionModel(message as Record<string, unknown>);
                         break;
                     case 'loadGatewayHistory':
                         await this.handleLoadGatewayHistory(message.gatewaySessionKey);
@@ -126,6 +131,26 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
                         await this.planInEditor.revealPlan(key || undefined);
                         break;
                     }
+                    case 'applyCodeBlock':
+                        await this.handleApplyCodeBlock(message as Record<string, unknown>);
+                        break;
+                    case 'pickAttachedFiles':
+                        await this.handlePickAttachedFiles();
+                        break;
+                    case 'pickWorkspaceSearchContext':
+                        await this.handlePickWorkspaceSearchContext(
+                            typeof (message as { query?: unknown }).query === 'string'
+                                ? (message as { query: string }).query
+                                : ''
+                        );
+                        break;
+                    case 'applyHeuristicPatches':
+                        await this.handleApplyHeuristicPatches(
+                            typeof (message as { text?: unknown }).text === 'string'
+                                ? (message as { text: string }).text
+                                : ''
+                        );
+                        break;
                 }
             },
             null,
@@ -169,6 +194,15 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
         } else {
             this.pendingTab = 'settings';
         }
+    }
+
+    /**
+     * 扩展侧命令：向 Webview 注入一条用户消息并走与侧栏相同的发送 / 流式路径（须已有当前会话）。
+     */
+    submitChatFromExtension(text: string): void {
+        const t = text.trim();
+        if (!t) return;
+        this.post({ type: 'extensionSubmittedChat', text: t });
     }
 
     private post(m: unknown): void {
@@ -217,18 +251,26 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
             const workspaceFolder = vscode.workspace.workspaceFolders?.[0];
 
             const planExecutionPhase = m.planExecutionPhase === true;
+            const chatModelFromUi =
+                typeof m.chatModel === 'string' ? m.chatModel.trim() : '';
+            const attachedFiles = this.parseAttachedFilesFromWebview(m.attachedFiles);
+            const searchBlob =
+                typeof m.searchContextBlob === 'string' ? m.searchContextBlob.trim() : '';
             const request: ChatRequest = {
                 prompt: text ?? '',
                 gatewaySessionKey,
                 planMode: planExecutionPhase ? false : m.planMode === true,
                 planRevise: planExecutionPhase ? false : m.planMode === true && m.planRevise === true,
                 planExecutionPhase,
+                ...(chatModelFromUi ? { chatModel: chatModelFromUi } : {}),
                 context: {
                     selectedCode: editor?.document.getText(editor.selection) || '',
                     filePath: editor?.document.fileName || '',
                     workspaceRoot: workspaceFolder?.uri.fsPath,
                     workspaceFiles: workspaceFolder ? await this.getWorkspaceFiles(workspaceFolder.uri.fsPath) : [],
-                    sessionHistory: []
+                    sessionHistory: [],
+                    ...(attachedFiles.length > 0 ? { attachedFiles } : {}),
+                    ...(searchBlob ? { extraSystemAppend: searchBlob } : {})
                 },
                 modelParams: {
                     temperature: 0.2,
@@ -277,6 +319,238 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
                 files
             });
         }
+    }
+
+    /** Max chars for insert/replace from assistant code block (safety). */
+    private static readonly APPLY_CODE_BLOCK_MAX_CHARS = 512 * 1024;
+
+    private async handleApplyCodeBlock(m: Record<string, unknown>): Promise<void> {
+        const code = typeof m.code === 'string' ? m.code : '';
+        const action = m.action === 'replace' ? 'replace' : 'insert';
+        if (!code.length) {
+            this.post({ type: 'codeBlockApplyResult', success: false, message: '代码块为空。' });
+            return;
+        }
+        if (code.length > OpenClawMainViewProvider.APPLY_CODE_BLOCK_MAX_CHARS) {
+            this.post({
+                type: 'codeBlockApplyResult',
+                success: false,
+                message: `代码块过大（>${OpenClawMainViewProvider.APPLY_CODE_BLOCK_MAX_CHARS} 字符），已拒绝写入编辑器。`
+            });
+            return;
+        }
+        const editor = vscode.window.activeTextEditor;
+        if (!editor) {
+            this.post({
+                type: 'codeBlockApplyResult',
+                success: false,
+                message: '没有活动编辑器：请先打开一个文件，或将光标放在目标编辑页。'
+            });
+            return;
+        }
+        try {
+            if (action === 'replace') {
+                if (editor.selection.isEmpty) {
+                    this.post({
+                        type: 'codeBlockApplyResult',
+                        success: false,
+                        message: '替换选区：请先在编辑器中选中要替换的代码。'
+                    });
+                    return;
+                }
+                const range = editor.selection;
+                const ok = await editor.edit((eb) => eb.replace(range, code));
+                if (!ok) {
+                    this.post({
+                        type: 'codeBlockApplyResult',
+                        success: false,
+                        message: '编辑器拒绝本次替换（可能为只读或并发编辑）。'
+                    });
+                    return;
+                }
+            } else {
+                const pos = editor.selection.active;
+                const ok = await editor.edit((eb) => eb.insert(pos, code));
+                if (!ok) {
+                    this.post({
+                        type: 'codeBlockApplyResult',
+                        success: false,
+                        message: '编辑器拒绝插入（可能为只读或并发编辑）。'
+                    });
+                    return;
+                }
+            }
+            this.post({
+                type: 'codeBlockApplyResult',
+                success: true,
+                message: action === 'replace' ? '已替换选区内容。' : '已在光标处插入代码。'
+            });
+        } catch (e) {
+            this.post({
+                type: 'codeBlockApplyResult',
+                success: false,
+                message: e instanceof Error ? e.message : String(e)
+            });
+        }
+    }
+
+    private parseAttachedFilesFromWebview(raw: unknown): Array<{ path: string; content: string }> {
+        if (!Array.isArray(raw)) return [];
+        const out: Array<{ path: string; content: string }> = [];
+        for (const item of raw) {
+            if (!item || typeof item !== 'object') continue;
+            const o = item as Record<string, unknown>;
+            const p = typeof o.path === 'string' ? o.path : '';
+            const c = typeof o.content === 'string' ? o.content : '';
+            if (p || c) out.push({ path: p, content: c });
+        }
+        return out;
+    }
+
+    private async handlePickAttachedFiles(): Promise<void> {
+        const wf = vscode.workspace.workspaceFolders?.[0];
+        if (!wf) {
+            this.post({ type: 'attachedFilesPicked', error: '请先打开工作区文件夹。' });
+            return;
+        }
+        const uris = await vscode.window.showOpenDialog({
+            canSelectMany: true,
+            defaultUri: wf.uri,
+            openLabel: '附加到本轮对话'
+        });
+        if (!uris?.length) {
+            this.post({ type: 'attachedFilesPicked', files: [] });
+            return;
+        }
+        const cfg = vscode.workspace.getConfiguration('openclaw');
+        const maxPer = Math.min(Math.max(cfg.get<number>('maxAttachedFileChars', 16000), 500), 500000);
+        const maxN = Math.min(Math.max(cfg.get<number>('maxAttachedFilesPerMessage', 5), 1), 20);
+        const out: Array<{ path: string; content: string }> = [];
+        for (const u of uris.slice(0, maxN)) {
+            try {
+                const data = await vscode.workspace.fs.readFile(u);
+                const rel = vscode.workspace.asRelativePath(u, false);
+                let text = Buffer.from(data).toString('utf8');
+                if (text.length > maxPer) {
+                    text = `${text.slice(0, maxPer)}\n\n[...truncated by openclaw.maxAttachedFileChars]`;
+                }
+                out.push({ path: rel, content: text });
+            } catch (e) {
+                console.warn('OpenClaw: failed to read attach file', u.fsPath, e);
+            }
+        }
+        this.post({ type: 'attachedFilesPicked', files: out });
+    }
+
+    private async handlePickWorkspaceSearchContext(queryRaw: string): Promise<void> {
+        const query = queryRaw.trim();
+        if (!query) {
+            this.post({ type: 'workspaceSearchContextPicked', error: '搜索词为空。' });
+            return;
+        }
+        const wf = vscode.workspace.workspaceFolders?.[0];
+        if (!wf) {
+            this.post({ type: 'workspaceSearchContextPicked', error: '请先打开工作区文件夹。' });
+            return;
+        }
+        const cfg = vscode.workspace.getConfiguration('openclaw');
+        const maxFiles = Math.min(Math.max(cfg.get<number>('maxSearchScanFiles', 120), 10), 2000);
+        const maxHit = Math.min(Math.max(cfg.get<number>('maxSearchCharsPerHit', 1200), 200), 50000);
+        const maxTotal = Math.min(Math.max(cfg.get<number>('maxSearchTotalChars', 10000), 500), 200000);
+        const pattern = new vscode.RelativePattern(
+            wf.uri,
+            '**/*.{js,ts,tsx,mjs,cjs,jsx,vue,py,java,c,cpp,h,hpp,md,json,yml,yaml,rs,go}'
+        );
+        const uris = await vscode.workspace.findFiles(
+            pattern,
+            '**/{node_modules,.git,dist,out,build,webview-ui,.openclawPlan}/**',
+            maxFiles
+        );
+        const qLower = query.toLowerCase();
+        let accumulated = '';
+        for (const uri of uris) {
+            if (accumulated.length >= maxTotal) break;
+            try {
+                const data = await vscode.workspace.fs.readFile(uri);
+                const text = Buffer.from(data).toString('utf8');
+                const idx = text.toLowerCase().indexOf(qLower);
+                if (idx < 0) continue;
+                const rel = vscode.workspace.asRelativePath(uri, false);
+                const start = Math.max(0, idx - 200);
+                const take = Math.min(text.length - start, maxHit + query.length + 200);
+                let snippet = text.slice(start, start + take);
+                if (snippet.length > maxHit) {
+                    snippet = `${snippet.slice(0, maxHit)}\n[...]`;
+                }
+                const block = `### Workspace search hit in ${rel} (query: "${query}")\n\`\`\`\n${snippet}\n\`\`\`\n\n`;
+                if (accumulated.length + block.length > maxTotal) break;
+                accumulated += block;
+            } catch {
+                continue;
+            }
+        }
+        if (!accumulated.trim()) {
+            this.post({
+                type: 'workspaceSearchContextPicked',
+                error: `未找到包含 "${query}" 的文本（已扫描最多 ${maxFiles} 个文件）。`
+            });
+            return;
+        }
+        this.post({ type: 'workspaceSearchContextPicked', query, text: accumulated });
+    }
+
+    private async handleApplyHeuristicPatches(text: string): Promise<void> {
+        const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+        if (!root) {
+            void vscode.window.showWarningMessage('请先打开工作区文件夹。');
+            return;
+        }
+        const patches = parseProposedPatchesFromAssistantMarkdown(text, root);
+        if (!patches.length) {
+            void vscode.window.showInformationMessage(
+                '未从该条回复中解析出「路径 + 代码块」对（启发式不可靠，可让模型在代码块上一行写相对路径）。'
+            );
+            return;
+        }
+        type PickItem = vscode.QuickPickItem & { patch: (typeof patches)[0] };
+        const items: PickItem[] = patches.map((p) => ({
+            label: p.label,
+            description: vscode.workspace.asRelativePath(vscode.Uri.file(p.fsPath)),
+            patch: p
+        }));
+        const chosen = await vscode.window.showQuickPick(items, {
+            canPickMany: true,
+            title: 'OpenClaw：选择要写入工作区的代码块（将整文件替换或新建文件）'
+        });
+        if (!chosen?.length) return;
+        let okCount = 0;
+        for (const ch of chosen) {
+            const p = ch.patch;
+            const uri = vscode.Uri.file(p.fsPath);
+            try {
+                await vscode.workspace.fs.stat(uri);
+                const doc = await vscode.workspace.openTextDocument(uri);
+                const edit = new vscode.WorkspaceEdit();
+                const full = doc.getText();
+                const range = new vscode.Range(
+                    doc.positionAt(0),
+                    doc.positionAt(Math.max(0, full.length))
+                );
+                edit.replace(uri, range, p.code);
+                const applied = await vscode.workspace.applyEdit(edit);
+                if (applied) okCount += 1;
+            } catch {
+                try {
+                    await vscode.workspace.fs.writeFile(uri, new Uint8Array(Buffer.from(p.code, 'utf8')));
+                    okCount += 1;
+                } catch (e) {
+                    void vscode.window.showWarningMessage(
+                        `无法写入 ${p.label}: ${e instanceof Error ? e.message : String(e)}`
+                    );
+                }
+            }
+        }
+        void vscode.window.showInformationMessage(`OpenClaw：已应用 ${okCount}/${chosen.length} 项。`);
     }
 
     private async handleTestConnection(message?: Record<string, unknown>) {
@@ -338,6 +612,30 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
                 message: e instanceof Error ? e.message : String(e)
             });
         }
+    }
+
+    private async handleRememberGatewaySession(m: Record<string, unknown>): Promise<void> {
+        const key = typeof m.gatewaySessionKey === 'string' ? m.gatewaySessionKey : '';
+        await this.openClawService.rememberGatewaySessionSelection(key);
+        if (key.trim()) {
+            this.postSessionModelForKey(key.trim());
+        }
+    }
+
+    private async handleSetSessionModel(m: Record<string, unknown>): Promise<void> {
+        const key = typeof m.gatewaySessionKey === 'string' ? m.gatewaySessionKey.trim() : '';
+        const model = typeof m.chatModel === 'string' ? m.chatModel : '';
+        if (!key) return;
+        await this.openClawService.setSessionModel(key, model);
+        this.postSessionModelForKey(key);
+    }
+
+    private postSessionModelForKey(gatewaySessionKey: string): void {
+        this.post({
+            type: 'sessionModel',
+            gatewaySessionKey,
+            chatModel: this.openClawService.getSessionModel(gatewaySessionKey)
+        });
     }
 
     private async handleGetConfig() {
@@ -408,6 +706,8 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
         preview?: string;
         persistedSummary?: string;
         canDelete: boolean;
+        /** 合并 Gateway list 与本地 memento 后的模型 id（空 = 默认） */
+        model: string;
     }> {
         const oc = this.openClawService;
         const pref =
@@ -419,6 +719,7 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
                 key: s.key,
                 title: s.title,
                 updatedAt: s.updatedAt,
+                model: oc.mergedSessionModelForWebview(s),
                 ...(s.preview ? { preview: s.preview } : {}),
                 ...(persisted ? { persistedSummary: persisted } : {}),
                 canDelete: oc.canDeleteSessionFromSidebar(s.key)
@@ -430,6 +731,11 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
                     key: pref,
                     title: '新会话',
                     updatedAt: new Date().toISOString(),
+                    model: oc.mergedSessionModelForWebview({
+                        key: pref,
+                        title: '新会话',
+                        updatedAt: new Date().toISOString()
+                    }),
                     canDelete: oc.canDeleteSessionFromSidebar(pref)
                 },
                 ...rows
@@ -592,12 +898,24 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
     notifyGatewayConnected(): void {
         void vscode.commands.executeCommand('setContext', 'openclaw.gatewayConnected', true);
         void this.handleSyncGatewaySessions();
+        void this.pushGatewayModelsToWebview();
     }
 
     notifyGatewayDisconnected(): void {
         void vscode.commands.executeCommand('setContext', 'openclaw.gatewayConnected', false);
         this.planInEditor.resetSilent();
+        this.post({ type: 'gatewayModelsList', models: [] });
         this.post({ type: 'gatewayDisconnected' });
+    }
+
+    /** `models.list` → Webview（设置页下拉）；失败仍 post，带 `modelsListError`。 */
+    private async pushGatewayModelsToWebview(): Promise<void> {
+        const r = await this.openClawService.listGatewayModels();
+        this.post({
+            type: 'gatewayModelsList',
+            models: r.models.map((m) => ({ id: m.id, name: m.name, provider: m.provider })),
+            ...(r.error ? { modelsListError: r.error } : {})
+        });
     }
 
     /** Awaitable refresh (e.g. command palette「新建会话」). */

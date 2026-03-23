@@ -38,6 +38,10 @@
       「测试连接」与侧栏「连接」走<strong>同一套</strong> WebSocket 握手（challenge → connect → hello-ok），使用当前输入框中的地址与
       Token，不占已有连接。
     </p>
+    <p class="hint">
+      模型在<strong>聊天</strong>页按会话选择（<code>models.list</code>）；上下文条数、选区长度等见 VS Code 设置里
+      <code>openclaw.*</code>。
+    </p>
   </div>
 </template>
 
@@ -78,7 +82,6 @@ function onVsMessage(event: MessageEvent) {
         : msg.success
           ? '成功'
           : '失败'
-    // 仅用下方 el-alert 展示全文，避免与 ElMessage 重复弹相同内容
     testDetail.value = text
     return
   }

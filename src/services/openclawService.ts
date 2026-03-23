@@ -1,4 +1,5 @@
 import * as crypto from 'crypto';
+import * as vscode from 'vscode';
 import type WebSocket from 'ws';
 import { ConfigManager } from '../utils/configManager';
 import {
@@ -45,12 +46,18 @@ export interface ChatRequest {
         workspaceRoot?: string;
         workspaceFiles: string[];
         sessionHistory: Array<{role: 'user' | 'assistant', content: string}>;
+        /** User-picked files (relative path + truncated UTF-8 content) for this message only */
+        attachedFiles?: Array<{ path: string; content: string }>;
+        /** Appended to [Context] system block (e.g. workspace search snippets) */
+        extraSystemAppend?: string;
     };
     modelParams: {
         temperature: number;
         maxContextLength: number;
         codeLanguage: string;
     };
+    /** 本会话所选模型 id；空则 chat.send 不传 model（Gateway 默认） */
+    chatModel?: string;
 }
 
 export interface ChatResponse {
@@ -61,6 +68,13 @@ export interface ChatResponse {
     }>;
     text: string;
     error?: string;
+}
+
+/** OpenClaw Gateway `models.list` 返回项（见官方 `ModelsListResultSchema`） */
+export interface GatewayModelChoice {
+    id: string;
+    name: string;
+    provider: string;
 }
 
 export interface AutocompleteRequest {
@@ -88,6 +102,9 @@ const SESSION_SUMMARY_LABELS_STATE = 'openclaw.sessionSummaryLabels';
 const SESSION_SUMMARY_LABELS_MAX_KEYS = 250;
 /** 侧栏「Plan 模式」开关（globalState；关 = Agent 对话模式） */
 const CHAT_PLAN_MODE_STATE = 'openclaw.chatPlanMode';
+/** gatewaySessionKey → 用户在该会话选的模型 id（globalState） */
+const SESSION_MODELS_STATE = 'openclaw.sessionModels';
+const SESSION_MODELS_MAX_KEYS = 250;
 
 /**
  * 随本条 user 消息注入的 system 提示：引导模型先出计划、少主动执行工具（依赖模型遵循）。
@@ -170,6 +187,10 @@ export class OpenClawService {
     private extensionCreatedSessionKeys: string[] = [];
     /** sessionKey → 侧栏总结标题（VS Code globalState，同步 Gateway label） */
     private sessionSummaryLabels = new Map<string, string>();
+    /** 工作区规则文件 `.openclaw/rules.md` / `OPENCLAW.md` 按路径缓存 mtime */
+    private workspaceRulesCache = new Map<string, { mtime: number; text: string }>();
+    /** 会话级模型选择（与侧栏 session key 对齐） */
+    private sessionModels = new Map<string, string>();
 
     constructor(private configManager: ConfigManager) {
         const stored = this.configManager.getGlobalState<unknown>(EXTENSION_CREATED_SESSION_KEYS_STATE);
@@ -186,8 +207,48 @@ export class OpenClawService {
                 }
             }
         }
+        const smRaw = this.configManager.getGlobalState<unknown>(SESSION_MODELS_STATE);
+        if (smRaw && typeof smRaw === 'object' && !Array.isArray(smRaw)) {
+            for (const [k, v] of Object.entries(smRaw as Record<string, unknown>)) {
+                if (typeof v === 'string' && v.trim().length > 0) {
+                    this.sessionModels.set(k.trim(), v.trim());
+                }
+            }
+        }
         this.updateUrls();
         this.configManager.onConfigChanged(() => this.updateUrls());
+    }
+
+    /** 命令「重载 OpenClaw 规则」：清空规则文件缓存 */
+    clearWorkspaceRulesCache(): void {
+        this.workspaceRulesCache.clear();
+    }
+
+    /**
+     * 读取工作区根下 `.openclaw/rules.md` 或 `OPENCLAW.md`（先命中者），带 mtime 缓存。
+     */
+    private async loadWorkspaceRulesSnippet(workspaceRoot: string | undefined): Promise<string> {
+        if (!workspaceRoot?.trim()) return '';
+        const rootUri = vscode.Uri.file(workspaceRoot);
+        const candidates = ['.openclaw/rules.md', 'OPENCLAW.md'];
+        for (const rel of candidates) {
+            const u = vscode.Uri.joinPath(rootUri, ...rel.split('/'));
+            const key = u.fsPath;
+            try {
+                const stat = await vscode.workspace.fs.stat(u);
+                const cached = this.workspaceRulesCache.get(key);
+                if (cached && cached.mtime === stat.mtime) {
+                    return cached.text ? `Project rules (${rel}):\n${cached.text}\n\n` : '';
+                }
+                const buf = await vscode.workspace.fs.readFile(u);
+                const text = Buffer.from(buf).toString('utf8').trim();
+                this.workspaceRulesCache.set(key, { mtime: stat.mtime, text });
+                return text ? `Project rules (${rel}):\n${text}\n\n` : '';
+            } catch {
+                this.workspaceRulesCache.delete(key);
+            }
+        }
+        return '';
     }
 
     /** 持久化的会话总结标题（侧栏优先展示） */
@@ -275,6 +336,16 @@ export class OpenClawService {
                 console.debug('OpenClaw: sessions.patch label retry/fail:', e);
             }
         }
+    }
+
+    /**
+     * 合并「list 中的 model」与扩展 memento，供 Webview 下拉展示（与 Gateway 一致优先）。
+     */
+    mergedSessionModelForWebview(s: GatewaySessionSummary): string {
+        if ('listModel' in s) {
+            return s.listModel ?? '';
+        }
+        return this.getSessionModel(s.key);
     }
 
     async removePersistedSessionLabel(sessionKey: string): Promise<void> {
@@ -998,14 +1069,57 @@ export class OpenClawService {
     async sendChatRequest(request: ChatRequest, stream?: ChatStreamCallbacks): Promise<ChatResponse> {
         const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [];
         const ctx = request.context;
-        if (ctx.filePath || ctx.selectedCode || ctx.workspaceRoot || (ctx.workspaceFiles?.length ?? 0) > 0) {
+        const maxSel = Math.min(
+            Math.max(Number(this.configManager.get('maxSelectedChars')) || 2000, 200),
+            200000
+        );
+        const maxList = Math.min(
+            Math.max(Number(this.configManager.get('maxWorkspaceFilesInPrompt')) || 20, 0),
+            500
+        );
+        const requestModel = String(request.chatModel ?? '').trim();
+
+        const rawSel = ctx.selectedCode || '';
+        const selectedSlice = rawSel.slice(0, maxSel);
+        const selTrunc = rawSel.length > maxSel;
+        const filesSample = (ctx.workspaceFiles || []).slice(0, maxList);
+        const rulesText = await this.loadWorkspaceRulesSnippet(ctx.workspaceRoot);
+        const hasAttached = (ctx.attachedFiles?.length ?? 0) > 0;
+        const extraAppend = (ctx.extraSystemAppend || '').trim();
+
+        const needsSystem =
+            Boolean(ctx.filePath) ||
+            Boolean(rawSel) ||
+            Boolean(ctx.workspaceRoot) ||
+            filesSample.length > 0 ||
+            hasAttached ||
+            rulesText.length > 0 ||
+            Boolean(extraAppend);
+
+        if (needsSystem) {
             let systemContent = '';
+            if (rulesText) {
+                systemContent += rulesText;
+            }
             if (ctx.workspaceRoot) {
                 systemContent += `Context workspace root (treat "this project" as this folder): ${ctx.workspaceRoot}\n`;
             }
             if (ctx.filePath) systemContent += `Current file: ${ctx.filePath}\n`;
-            if (ctx.selectedCode) systemContent += `Selected code:\n\`\`\`\n${ctx.selectedCode.slice(0, 2000)}\n\`\`\`\n`;
-            if (ctx.workspaceFiles?.length) systemContent += `Workspace files (sample under that root): ${ctx.workspaceFiles.slice(0, 20).join(', ')}\n`;
+            if (rawSel) {
+                systemContent += `Selected code:\n\`\`\`\n${selectedSlice}${selTrunc ? '\n[...truncated]' : ''}\n\`\`\`\n`;
+            }
+            if (filesSample.length) {
+                systemContent += `Workspace files (sample under that root): ${filesSample.join(', ')}\n`;
+            }
+            if (ctx.attachedFiles?.length) {
+                for (const af of ctx.attachedFiles) {
+                    const p = (af.path || '(unknown)').trim() || '(unknown)';
+                    systemContent += `\n### Attached file: ${p}\n\`\`\`\n${af.content}\n\`\`\`\n`;
+                }
+            }
+            if (extraAppend) {
+                systemContent += `\n${extraAppend}\n`;
+            }
             if (systemContent) messages.push({ role: 'system', content: systemContent });
         }
         for (const m of ctx.sessionHistory || []) {
@@ -1033,7 +1147,12 @@ export class OpenClawService {
                 request.gatewaySessionKey && request.gatewaySessionKey.length > 0
                     ? request.gatewaySessionKey
                     : await this.ensurePluginSessionKey();
-            const content = await this.sendChatRequestOverWs(messages, sessionKey, stream);
+            const content = await this.sendChatRequestOverWs(
+                messages,
+                sessionKey,
+                stream,
+                requestModel || undefined
+            );
             const codeBlocks = this.parseCodeBlocksFromContent(content);
             return { text: content, codeBlocks };
         } catch (error) {
@@ -1055,12 +1174,30 @@ export class OpenClawService {
         for (const params of attempts) {
             try {
                 const payload = await this.sendGatewayRpc('sessions.list', params as Record<string, unknown>);
-                return normalizeSessionsListPayload(payload);
+                const norm = normalizeSessionsListPayload(payload);
+                this.mergeSessionModelsFromGatewayList(norm.sessions);
+                void this.persistSessionModels();
+                return norm;
             } catch (e) {
                 lastErr = e instanceof Error ? e : new Error(String(e));
             }
         }
         throw lastErr ?? new Error('sessions.list 失败');
+    }
+
+    /**
+     * sessions.list 行若带 `model`，与 Gateway 对齐本地 `openclaw.sessionModels`（空字符串则清除）。
+     */
+    private mergeSessionModelsFromGatewayList(sessions: ReadonlyArray<GatewaySessionSummary>): void {
+        for (const s of sessions) {
+            if (!('listModel' in s)) continue;
+            const m = s.listModel ?? '';
+            if (m) {
+                this.sessionModels.set(s.key, m);
+            } else {
+                this.sessionModels.delete(s.key);
+            }
+        }
     }
 
     /**
@@ -1070,6 +1207,64 @@ export class OpenClawService {
     async rememberGatewaySessionSelection(sessionKey: string): Promise<void> {
         if (!sessionKey || typeof sessionKey !== 'string') return;
         await this.configManager.setGlobalState(LAST_UI_GATEWAY_SESSION_KEY, sessionKey);
+    }
+
+    getSessionModel(sessionKey: string): string {
+        const k = typeof sessionKey === 'string' ? sessionKey.trim() : '';
+        if (!k) return '';
+        return this.sessionModels.get(k)?.trim() ?? '';
+    }
+
+    async setSessionModel(sessionKey: string, model: string): Promise<void> {
+        const k = typeof sessionKey === 'string' ? sessionKey.trim() : '';
+        if (!k) return;
+        const m = typeof model === 'string' ? model.trim() : '';
+        if (m) {
+            this.sessionModels.set(k, m);
+        } else {
+            this.sessionModels.delete(k);
+        }
+        await this.persistSessionModels();
+        void this.tryGatewayPatchSessionModel(k, m ? m : null);
+    }
+
+    /** Gateway `sessions.patch` 的 `model`（与官方 `SessionsPatchParamsSchema` 一致）；`null` 清空会话模型。 */
+    private async tryGatewayPatchSessionModel(sessionKey: string, model: string | null): Promise<void> {
+        if (!this.ws || !this.isConnected) return;
+        const k = sessionKey.trim();
+        if (!k) return;
+        try {
+            await this.sendGatewayRpc('sessions.patch', {
+                key: k,
+                model: model && model.trim() ? model.trim() : null
+            } as Record<string, unknown>);
+            console.log('OpenClaw: sessions.patch model ok:', k);
+        } catch (e) {
+            const msg = (e instanceof Error ? e.message : String(e)).toLowerCase();
+            if (
+                msg.includes('unknown method') ||
+                msg.includes('not found') ||
+                msg.includes('unsupported') ||
+                msg.includes('invalid') ||
+                msg.includes('validation')
+            ) {
+                return;
+            }
+            console.debug('OpenClaw: sessions.patch model fail:', e);
+        }
+    }
+
+    private async persistSessionModels(): Promise<void> {
+        while (this.sessionModels.size > SESSION_MODELS_MAX_KEYS) {
+            const first = this.sessionModels.keys().next().value as string | undefined;
+            if (!first) break;
+            this.sessionModels.delete(first);
+        }
+        const obj: Record<string, string> = {};
+        for (const [key, val] of this.sessionModels) {
+            obj[key] = val;
+        }
+        await this.configManager.setGlobalState(SESSION_MODELS_STATE, obj);
     }
 
     /** 在已知合法 key 集合上解析同步后应选中的会话。 */
@@ -1396,7 +1591,9 @@ export class OpenClawService {
     private async sendChatRequestOverWs(
         messages: Array<{ role: string; content: string }>,
         sessionKey: string,
-        stream?: ChatStreamCallbacks
+        stream?: ChatStreamCallbacks,
+        /** 非空则写入 chat.send 的 `model` 字段 */
+        modelForRpc?: string
     ): Promise<string> {
         return new Promise((resolve, reject) => {
             const reqId = `chat-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
@@ -1443,16 +1640,24 @@ export class OpenClawService {
             const systemParts = messages.filter(m => m.role === 'system').map(m => m.content);
             const messageText = systemParts.length > 0 ? `[Context]\n${systemParts.join('\n')}\n\n[User]\n${userContent}` : userContent;
 
-            this.ws!.send(JSON.stringify({
-                type: 'req',
-                id: reqId,
-                method: 'chat.send',
-                params: {
-                    sessionKey,
-                    message: messageText,
-                    idempotencyKey: reqId
-                }
-            }));
+            const params: Record<string, unknown> = {
+                sessionKey,
+                message: messageText,
+                idempotencyKey: reqId
+            };
+            const mRpc = typeof modelForRpc === 'string' ? modelForRpc.trim() : '';
+            if (mRpc) {
+                params.model = mRpc;
+            }
+
+            this.ws!.send(
+                JSON.stringify({
+                    type: 'req',
+                    id: reqId,
+                    method: 'chat.send',
+                    params
+                })
+            );
         });
     }
 
@@ -1605,6 +1810,44 @@ export class OpenClawService {
         await this.configManager.set('apiKey', apiKey);
     }
 
+    /**
+     * Gateway `models.list`（需 `operator.read`；params 为空对象）。
+     * 失败时返回 `error` 与空列表，便于 UI 回退手填。
+     */
+    async listGatewayModels(): Promise<{ models: GatewayModelChoice[]; error?: string }> {
+        try {
+            if (!this.ws || !this.isConnected) {
+                return { models: [], error: 'WebSocket 未连接' };
+            }
+            const payload = await this.sendGatewayRpc('models.list', {});
+            return { models: this.normalizeModelsListPayload(payload) };
+        } catch (e) {
+            const msg = e instanceof Error ? e.message : String(e);
+            return { models: [], error: msg };
+        }
+    }
+
+    private normalizeModelsListPayload(payload: unknown): GatewayModelChoice[] {
+        if (payload == null || typeof payload !== 'object') return [];
+        const models = (payload as Record<string, unknown>).models;
+        if (!Array.isArray(models)) return [];
+        const out: GatewayModelChoice[] = [];
+        for (const m of models) {
+            if (!m || typeof m !== 'object') continue;
+            const o = m as Record<string, unknown>;
+            const id = typeof o.id === 'string' ? o.id.trim() : '';
+            if (!id) continue;
+            const name = typeof o.name === 'string' ? o.name.trim() : '';
+            const provider = typeof o.provider === 'string' ? o.provider.trim() : '';
+            out.push({
+                id,
+                name: name || id,
+                provider
+            });
+        }
+        return out;
+    }
+
     private handleWebSocketMessage(data: string): void {
         try {
             const message = JSON.parse(data);
@@ -1630,7 +1873,12 @@ export class OpenClawService {
         return this.isConnected;
     }
 
-    getConfig(): { host: string; port: number; apiKey: string; chatPlanMode: boolean } {
+    getConfig(): {
+        host: string;
+        port: number;
+        apiKey: string;
+        chatPlanMode: boolean;
+    } {
         return {
             host: this.configManager.get('host'),
             port: this.configManager.get('port'),

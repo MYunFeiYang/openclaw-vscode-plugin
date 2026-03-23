@@ -42,6 +42,8 @@ export interface Session {
   gatewayListPreview?: string
   /** 扩展持久化的内容总结标题（优先展示） */
   persistedSummary?: string
+  /** 本会话在侧栏选的模型 id（globalState；空则 chat.send 不传 model） */
+  preferredModel?: string
 }
 
 export interface ChatRequest {
@@ -101,6 +103,12 @@ export interface VSCodeMessage {
   level?: 'success' | 'info' | 'warning' | 'error'
   /** config：侧栏 Plan 模式默认开关（关 = Agent） */
   planMode?: boolean
+  /** config（已弃用模型字段）或 sessionModel 回传 */
+  chatModel?: string
+  /** attachedFilesPicked：带 path/content 的对象列表 */
+  files?: Array<{ path?: string; content?: string }>
+  /** workspaceSearchContextPicked */
+  query?: string
   /** Webview → 扩展：执行计划跟进的 chat.send，注入执行阶段 system 指令 */
   planExecutionPhase?: boolean
   /** planEditorOpenFailed / planEditorDismissed 等 */
@@ -108,4 +116,7 @@ export interface VSCodeMessage {
   host?: string
   port?: number
   apiKey?: string
+  /** gatewayModelsList */
+  models?: Array<{ id: string; name: string; provider: string }>
+  modelsListError?: string
 }

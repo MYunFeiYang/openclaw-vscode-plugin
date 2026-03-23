@@ -3,6 +3,7 @@ import { ref } from 'vue'
 import { Message, Session, ChatResponse, CodeBlock, type VSCodeMessage } from '../types'
 import { sendMessage, onMessage } from '../utils/vscode'
 import { ElMessage } from '../utils/el-message-dismiss'
+import { ElMessageBox } from 'element-plus'
 import {
   extractFirstUserHintFromMessages,
   formatSessionListTitle,
@@ -25,6 +26,14 @@ export const useChatStore = defineStore('chat', () => {
   const planMode = ref(false)
   /** Plan 回复结束后扩展已在主编辑区打开草稿（由 planEditorOpened / planEditorDismissed 同步） */
   const planInEditorPending = ref(false)
+  /** 随下一条 sendMessage 注入的附加文件（扩展读取后回填） */
+  const pendingAttachedFiles = ref<Array<{ path: string; content: string }>>([])
+  /** 随下一条消息注入的「工作区搜索」system 片段 */
+  const pendingSearchContextBlob = ref('')
+  /** Gateway models.list（聊天条下拉） */
+  const gatewayModels = ref<Array<{ id: string; name: string; provider: string }>>([])
+  const gatewayModelsListError = ref<string | null>(null)
+  const gatewayModelsLoading = ref(false)
   /** 本条发送是否会在流式结束后弹出计划预览 */
   let awaitingPlanReviewAfterReply = false
   /** 流式结束后写计划时是否覆盖当前待执行文件（尚未执行 = 修订同文件） */
@@ -76,8 +85,12 @@ export const useChatStore = defineStore('chat', () => {
     canDelete?: boolean
     preview?: string
     persistedSummary?: string
+    /** 扩展合并 Gateway list + memento；空串表示无模型 */
+    model?: string
   }): Session {
     const updatedAt = row.updatedAt ? new Date(row.updatedAt) : new Date()
+    const modelTrim =
+      typeof row.model === 'string' ? row.model.trim() : ''
     const sess: Session = {
       id: row.key,
       gatewaySessionKey: row.key,
@@ -89,7 +102,8 @@ export const useChatStore = defineStore('chat', () => {
       createdAt: new Date(),
       updatedAt,
       historyLoaded: false,
-      canDelete: row.canDelete === true
+      canDelete: row.canDelete === true,
+      ...(modelTrim ? { preferredModel: modelTrim } : {})
     }
     sess.title = formatSessionListTitle({
       key: row.key,
@@ -109,6 +123,7 @@ export const useChatStore = defineStore('chat', () => {
       canDelete?: boolean
       preview?: string
       persistedSummary?: string
+      model?: string
     }>,
     preferKey?: string | null
   ) {
@@ -117,7 +132,13 @@ export const useChatStore = defineStore('chat', () => {
       preferKey != null && String(preferKey).length > 0 ? String(preferKey) : ''
     if (want && !rowsIn.some((r) => r.key === want)) {
       rowsIn = [
-        { key: want, title: '新会话', updatedAt: new Date().toISOString(), canDelete: false },
+        {
+          key: want,
+          title: '新会话',
+          updatedAt: new Date().toISOString(),
+          canDelete: false,
+          model: ''
+        },
         ...rowsIn
       ]
     }
@@ -139,6 +160,10 @@ export const useChatStore = defineStore('chat', () => {
       dismissPlanInEditor()
     }
     void loadHistoryForCurrent()
+    const sel = currentSession.value
+    if (sel) {
+      sendMessage('rememberGatewaySession', { gatewaySessionKey: sel.gatewaySessionKey })
+    }
   }
 
   async function loadHistoryForCurrent() {
@@ -185,6 +210,42 @@ export const useChatStore = defineStore('chat', () => {
             planMode.value = message.planMode
           }
           break
+        case 'gatewayModelsList': {
+          gatewayModelsLoading.value = false
+          gatewayModels.value = Array.isArray(message.models)
+            ? (message.models as Array<{ id: string; name: string; provider: string }>).filter(
+                (x) => x && typeof x.id === 'string'
+              )
+            : []
+          if (
+            Object.prototype.hasOwnProperty.call(message, 'modelsListError') &&
+            typeof message.modelsListError === 'string' &&
+            message.modelsListError.trim()
+          ) {
+            gatewayModelsListError.value = message.modelsListError.trim()
+          } else {
+            gatewayModelsListError.value = null
+          }
+          break
+        }
+        case 'sessionModel': {
+          const key =
+            typeof message.gatewaySessionKey === 'string' ? message.gatewaySessionKey.trim() : ''
+          const raw = typeof message.chatModel === 'string' ? message.chatModel : ''
+          const val = raw.trim()
+          if (!key) break
+          for (const s of sessions.value) {
+            if (s.gatewaySessionKey !== key) continue
+            if (val) s.preferredModel = val
+            else delete s.preferredModel
+          }
+          if (currentSession.value?.gatewaySessionKey === key) {
+            const cur = currentSession.value
+            if (val) cur.preferredModel = val
+            else delete cur.preferredModel
+          }
+          break
+        }
         case 'extensionToast': {
           const text =
             typeof message.message === 'string' && message.message.trim()
@@ -196,6 +257,49 @@ export const useChatStore = defineStore('chat', () => {
           else if (level === 'warning') ElMessage.warning(text)
           else if (level === 'error') ElMessage.error(text)
           else ElMessage.info(text)
+          break
+        }
+        case 'codeBlockApplyResult': {
+          const ok = message.success === true
+          const msg =
+            typeof message.message === 'string' && message.message.trim()
+              ? message.message.trim()
+              : ok
+                ? '已应用'
+                : '应用失败'
+          if (ok) ElMessage.success(msg)
+          else ElMessage.error(msg)
+          break
+        }
+        case 'attachedFilesPicked': {
+          if (typeof message.error === 'string' && message.error.trim()) {
+            ElMessage.error(message.error)
+            break
+          }
+          const files = Array.isArray(message.files)
+            ? (message.files as Array<{ path?: string; content?: string }>)
+            : []
+          for (const f of files) {
+            const p = typeof f.path === 'string' ? f.path : ''
+            const c = typeof f.content === 'string' ? f.content : ''
+            if (!p && !c) continue
+            const i = pendingAttachedFiles.value.findIndex((x) => x.path === p)
+            if (i >= 0) pendingAttachedFiles.value.splice(i, 1, { path: p, content: c })
+            else pendingAttachedFiles.value.push({ path: p, content: c })
+          }
+          if (files.length) ElMessage.success(`已附加 ${files.length} 个文件（随下一条消息发送）`)
+          break
+        }
+        case 'workspaceSearchContextPicked': {
+          if (typeof message.error === 'string' && message.error.trim()) {
+            ElMessage.error(message.error)
+            break
+          }
+          const blob = typeof message.text === 'string' ? message.text : ''
+          if (blob.trim()) {
+            pendingSearchContextBlob.value = blob
+            ElMessage.success('已附加工作区搜索上下文到下一条消息')
+          }
           break
         }
         case 'selectTab':
@@ -263,6 +367,9 @@ export const useChatStore = defineStore('chat', () => {
           planInEditorPending.value = false
           awaitingPlanReviewAfterReply = false
           nextPlanOpenReplacePending = false
+          gatewayModels.value = []
+          gatewayModelsListError.value = null
+          gatewayModelsLoading.value = false
           ElMessage.info('已断开 OpenClaw，会话列表已清空（Gateway 上数据仍在）。')
           break
         }
@@ -311,11 +418,33 @@ export const useChatStore = defineStore('chat', () => {
         case 'chatStreamStopped':
           finalizeChatStreamStopped()
           break
+        case 'extensionSubmittedChat': {
+          const t = typeof message.text === 'string' ? message.text.trim() : ''
+          if (t) void sendMessageToOpenClaw(t)
+          break
+        }
       }
     })
 
     sendMessage('syncGatewaySessions')
     sendMessage('getConfig')
+    gatewayModelsLoading.value = true
+    sendMessage('fetchGatewayModels')
+  }
+
+  function refreshGatewayModels() {
+    gatewayModelsLoading.value = true
+    gatewayModelsListError.value = null
+    sendMessage('fetchGatewayModels')
+  }
+
+  function setCurrentSessionModel(modelId: string) {
+    const s = currentSession.value
+    if (!s) return
+    const m = typeof modelId === 'string' ? modelId.trim() : ''
+    if (m) s.preferredModel = m
+    else delete s.preferredModel
+    sendMessage('setSessionModel', { gatewaySessionKey: s.gatewaySessionKey, chatModel: m })
   }
 
   function setPlanMode(on: boolean) {
@@ -544,13 +673,30 @@ export const useChatStore = defineStore('chat', () => {
 
     isLoading.value = true
 
+    const modelSend = (currentSession.value.preferredModel ?? '').trim()
+
     sendMessage('sendMessage', {
       text,
       gatewaySessionKey: currentSession.value.gatewaySessionKey,
       planMode: injectPlan,
       ...(injectPlan && isPlanRevise ? { planRevise: true } : {}),
-      ...(opts?.planExecutionPhase ? { planExecutionPhase: true } : {})
+      ...(opts?.planExecutionPhase ? { planExecutionPhase: true } : {}),
+      ...(modelSend ? { chatModel: modelSend } : {}),
+      ...(pendingAttachedFiles.value.length > 0
+        ? {
+            attachedFiles: pendingAttachedFiles.value.map((x) => ({
+              path: x.path,
+              content: x.content
+            }))
+          }
+        : {}),
+      ...(pendingSearchContextBlob.value.trim()
+        ? { searchContextBlob: pendingSearchContextBlob.value }
+        : {})
     })
+
+    pendingAttachedFiles.value = []
+    pendingSearchContextBlob.value = ''
 
     /** 执行计划后切回 Agent，避免下一条仍带「先计划」预期；扩展 globalState 与 UI 同步 */
     if (opts?.planExecutionPhase) {
@@ -646,6 +792,51 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
+  function pickAttachedFiles() {
+    sendMessage('pickAttachedFiles')
+  }
+
+  function promptWorkspaceSearch() {
+    void ElMessageBox.prompt(
+      '在已扫描的源代码文件中查找字面量（大小写不敏感）',
+      '附加工作区搜索上下文',
+      {
+        confirmButtonText: '搜索',
+        cancelButtonText: '取消',
+        inputPlaceholder: '关键词'
+      }
+    )
+      .then((res) => {
+        const q = typeof res.value === 'string' ? res.value : ''
+        sendMessage('pickWorkspaceSearchContext', { query: q })
+      })
+      .catch(() => {})
+  }
+
+  function removePendingAttachment(path: string) {
+    pendingAttachedFiles.value = pendingAttachedFiles.value.filter((x) => x.path !== path)
+  }
+
+  function clearPendingSearchContext() {
+    pendingSearchContextBlob.value = ''
+  }
+
+  function requestHeuristicApplyLastAssistant() {
+    const s = currentSession.value
+    if (!s?.messages?.length) {
+      ElMessage.warning('没有可解析的助手回复')
+      return
+    }
+    const last = [...s.messages]
+      .reverse()
+      .find((m) => m.role === 'assistant' && !m.streaming && m.content?.trim())
+    if (!last?.content?.trim()) {
+      ElMessage.warning('没有已完成的助手回复可解析')
+      return
+    }
+    sendMessage('applyHeuristicPatches', { text: last.content })
+  }
+
   return {
     sessions,
     currentSession,
@@ -655,6 +846,13 @@ export const useChatStore = defineStore('chat', () => {
     gatewaySyncDone,
     planMode,
     planInEditorPending,
+    pendingAttachedFiles,
+    pendingSearchContextBlob,
+    gatewayModels,
+    gatewayModelsListError,
+    gatewayModelsLoading,
+    refreshGatewayModels,
+    setCurrentSessionModel,
     setActiveMainTab,
     setPlanMode,
     dismissPlanInEditor,
@@ -666,6 +864,11 @@ export const useChatStore = defineStore('chat', () => {
     deleteSession,
     switchSession,
     requestSyncGatewaySessions: () => sendMessage('syncGatewaySessions'),
-    requestStopGeneration
+    requestStopGeneration,
+    pickAttachedFiles,
+    promptWorkspaceSearch,
+    removePendingAttachment,
+    clearPendingSearchContext,
+    requestHeuristicApplyLastAssistant
   }
 })

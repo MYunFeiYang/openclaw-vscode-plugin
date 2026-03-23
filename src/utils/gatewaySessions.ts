@@ -10,6 +10,11 @@ export type GatewaySessionSummary = {
     sessionId?: string;
     /** 列表项附带摘要（若 Gateway 在 sessions.list 中返回） */
     preview?: string;
+    /**
+     * 仅当 sessions.list 行上**包含** `model` 字段时存在（含空字符串表示 Gateway 侧已清空）。
+     * 未返回该字段时不要设置，以便客户端保留本地/合并逻辑。
+     */
+    listModel?: string;
 };
 
 export type GatewayHistoryMessage = {
@@ -138,6 +143,10 @@ export function normalizeSessionsListPayload(payload: unknown): NormalizedSessio
         const sessionId = pickString(o, 'sessionId', 'session_id');
         const row: GatewaySessionSummary = { key, title, updatedAt, sessionId };
         if (preview) row.preview = preview;
+        if (Object.prototype.hasOwnProperty.call(o, 'model')) {
+            const mv = o.model;
+            row.listModel = mv == null ? '' : String(mv).trim();
+        }
         out.push(row);
     }
     return { sessions: out, activeSessionKey };

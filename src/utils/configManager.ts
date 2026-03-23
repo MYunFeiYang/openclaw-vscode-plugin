@@ -10,6 +10,13 @@ export interface OpenClawConfig {
     autocompleteDelay: number;
     /** Max seconds to wait for chat.send final reply; refreshed while Gateway sends in-progress chat events. */
     chatResponseTimeoutSeconds: number;
+    maxSelectedChars: number;
+    maxWorkspaceFilesInPrompt: number;
+    maxAttachedFileChars: number;
+    maxAttachedFilesPerMessage: number;
+    maxSearchScanFiles: number;
+    maxSearchCharsPerHit: number;
+    maxSearchTotalChars: number;
 }
 
 export class ConfigManager {
