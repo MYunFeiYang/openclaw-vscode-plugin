@@ -54,7 +54,7 @@ onMounted(() => {
   flex-direction: column;
   min-height: 0;
   box-sizing: border-box;
-  background: var(--vscode-editor-background);
+  background: var(--oc-chrome);
   color: var(--vscode-editor-foreground);
 }
 
@@ -66,13 +66,7 @@ onMounted(() => {
 }
 
 .openclaw-root-tabs :deep(.el-tabs__header) {
-  margin: 0;
   flex-shrink: 0;
-}
-
-.openclaw-root-tabs :deep(.el-tabs__nav-wrap)::after {
-  height: 1px;
-  background-color: var(--vscode-panel-border);
 }
 
 .openclaw-root-tabs :deep(.el-tabs__content),
@@ -81,6 +75,7 @@ onMounted(() => {
   min-height: 0;
   display: flex;
   flex-direction: column;
+  background: var(--oc-chrome);
 }
 
 .openclaw-root-tabs :deep(.el-tab-pane) {
@@ -100,12 +95,19 @@ onMounted(() => {
   height: 100%;
 }
 
+/* 与会话列表同属「导航」层，用 chrome 底 */
+.tab-pane-body--sessions {
+  background: var(--oc-chrome);
+}
+
+/* 聊天：中间阅读区用 editor 色块，由 ChatInterface 内消息列表承担 */
 .tab-pane-body--chat {
-  background: var(--vscode-editor-background);
+  background: var(--oc-chrome);
+  padding: 0;
 }
 
 .tab-pane-body--settings {
-  background: var(--vscode-editor-background);
+  background: var(--oc-surface);
   overflow: auto;
 }
 </style>

@@ -58,23 +58,29 @@ const { currentSession } = storeToRefs(chatStore)
   flex-direction: column;
   height: 100%;
   min-height: 0;
-  background: var(--vscode-sideBar-background);
+  background: transparent;
 }
 .session-list-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
   flex-shrink: 0;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--vscode-panel-border);
-  color: var(--vscode-editor-foreground);
-  font-size: 13px;
-  font-weight: 600;
+  padding: var(--oc-pad-y, 10px) var(--oc-pad-x, 12px);
+  border-bottom: var(--oc-border, 1px solid var(--vscode-panel-border));
+  background: var(
+    --oc-chrome-header,
+    var(--vscode-sideBarSectionHeader-background, var(--vscode-sideBar-background))
+  );
+  color: var(--vscode-sideBarTitle-foreground, var(--vscode-editor-foreground));
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
 }
 .session-items {
   flex: 1;
   min-height: 0;
-  padding: 6px 0;
+  padding: 8px 0 10px;
 }
 .session-items :deep(.el-scrollbar__wrap) {
   overflow-x: hidden;
@@ -83,17 +89,23 @@ const { currentSession } = storeToRefs(chatStore)
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 12px;
+  gap: 8px;
+  min-height: 36px;
+  padding: 8px 12px 8px 10px;
   margin: 0 8px 4px;
   border-radius: 6px;
+  border-left: 3px solid transparent;
   cursor: pointer;
   color: var(--vscode-editor-foreground);
+  transition: background 0.12s ease, border-color 0.12s ease;
 }
 .session-item:hover {
   background: var(--vscode-list-hoverBackground);
 }
 .session-item.active {
   background: var(--vscode-list-activeSelectionBackground);
+  color: var(--vscode-list-activeSelectionForeground, var(--vscode-editor-foreground));
+  border-left-color: var(--vscode-focusBorder, var(--vscode-textLink-foreground));
 }
 .session-empty-hint {
   margin: 12px 16px;

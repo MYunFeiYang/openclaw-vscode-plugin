@@ -1,5 +1,6 @@
 <template>
   <div class="settings-panel">
+    <div class="settings-panel__inner">
     <h3 class="settings-title">连接与测试</h3>
     <p class="settings-lead">
       默认指向本机 Gateway（<code>127.0.0.1:18789</code>）。修改后可先<strong>测试</strong>再<strong>保存</strong>；保存写入 VS Code
@@ -42,6 +43,7 @@
       模型在<strong>聊天</strong>页按会话选择（<code>models.list</code>）；上下文条数、选区长度等见 VS Code 设置里
       <code>openclaw.*</code>。
     </p>
+    </div>
   </div>
 </template>
 
@@ -126,17 +128,24 @@ function runSave() {
 
 <style scoped>
 .settings-panel {
-  padding: 12px 14px 20px;
+  min-height: 100%;
   color: var(--vscode-editor-foreground);
   overflow: auto;
-  max-height: 100%;
+  box-sizing: border-box;
+}
+
+.settings-panel__inner {
+  max-width: 520px;
+  margin: 0 auto;
+  padding: var(--oc-pad-y, 10px) var(--oc-pad-x, 12px) 28px;
   box-sizing: border-box;
 }
 
 .settings-title {
-  margin: 0 0 8px;
-  font-size: 15px;
+  margin: 0 0 10px;
+  font-size: 14px;
   font-weight: 600;
+  letter-spacing: -0.01em;
 }
 
 .settings-lead {
@@ -154,7 +163,12 @@ function runSave() {
 }
 
 .settings-form {
-  max-width: 440px;
+  max-width: 100%;
+  padding: 14px 16px 16px;
+  border: var(--oc-border, 1px solid var(--vscode-panel-border));
+  border-radius: var(--oc-radius, 8px);
+  background: var(--vscode-editor-background);
+  box-sizing: border-box;
 }
 
 .port-input {
@@ -187,10 +201,10 @@ function runSave() {
 
 .hint {
   font-size: 11px;
-  line-height: 1.5;
+  line-height: 1.55;
   color: var(--vscode-descriptionForeground);
-  margin-top: 16px;
-  max-width: 440px;
+  margin-top: 14px;
+  max-width: 100%;
 }
 
 .hint code {

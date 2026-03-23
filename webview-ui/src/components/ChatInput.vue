@@ -94,7 +94,7 @@ function clearInput() {
 
 <style scoped>
 .chat-input {
-  padding: 6px 10px 8px;
+  padding: 2px 0 6px;
   background: transparent;
 }
 
@@ -117,9 +117,10 @@ function clearInput() {
   color: var(--vscode-input-foreground);
   border-color: var(--vscode-input-border);
   font-size: 13px;
-  line-height: 1.45;
-  min-height: 36px !important;
-  padding: 6px 10px;
+  line-height: 1.5;
+  min-height: 40px !important;
+  padding: 8px 10px;
+  border-radius: 6px;
 }
 
 :deep(.el-textarea__inner:focus) {

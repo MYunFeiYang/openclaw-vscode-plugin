@@ -238,7 +238,7 @@
         v-if="pendingAttachedFiles.length || pendingSearchContextBlob"
         class="pending-context-bar"
       >
-        <span class="pending-context-label">待发送上下文：</span>
+        <span class="pending-context-label">待发送上下文</span>
         <el-tag
           v-for="f in pendingAttachedFiles"
           :key="f.path"
@@ -260,69 +260,87 @@
           工作区搜索
         </el-tag>
       </div>
-      <div v-if="currentSession" class="chat-model-toolbar">
-        <el-select
-          :model-value="sessionModelId"
-          class="chat-model-select"
-          size="small"
-          filterable
-          clearable
-          allow-create
-          default-first-option
-          placeholder="模型（Gateway 默认）"
+      <div class="composer-surface">
+        <div v-if="currentSession" class="composer-model-row">
+          <span class="composer-field-label" title="本会话使用的模型；与 Gateway sessions.patch 同步"
+            >模型</span
+          >
+          <el-select
+            :model-value="sessionModelId"
+            class="chat-model-select"
+            size="small"
+            filterable
+            clearable
+            allow-create
+            default-first-option
+            placeholder="默认（由 Gateway 决定）"
+            :disabled="isLoading"
+            @update:model-value="onSessionModelChange"
+          >
+            <el-option
+              v-for="m in gatewayModels"
+              :key="m.id"
+              :label="modelOptionLabel(m)"
+              :value="m.id"
+            />
+          </el-select>
+          <el-tooltip
+            placement="top"
+            :show-after="300"
+            :content="
+              gatewayModelsLoading ? '正在拉取 models.list…' : '重新从 Gateway 拉取模型列表'
+            "
+          >
+            <el-button
+              class="composer-icon-btn"
+              size="small"
+              text
+              :loading="gatewayModelsLoading"
+              :disabled="gatewayModelsLoading"
+              @click="chatStore.refreshGatewayModels()"
+            >
+              <el-icon><Refresh /></el-icon>
+            </el-button>
+          </el-tooltip>
+          <el-tooltip
+            v-if="gatewayModelsListError"
+            placement="top"
+            :content="gatewayModelsListError"
+          >
+            <span class="chat-model-err-dot" aria-label="模型列表不可用">!</span>
+          </el-tooltip>
+        </div>
+        <div class="chat-input-toolbar">
+          <el-button
+            size="small"
+            text
+            class="toolbar-link-btn"
+            :disabled="isLoading"
+            @click="chatStore.pickAttachedFiles()"
+          >
+            <el-icon class="toolbar-link-icon"><Paperclip /></el-icon>
+            附加文件
+          </el-button>
+          <el-button
+            size="small"
+            text
+            class="toolbar-link-btn"
+            :disabled="isLoading"
+            @click="chatStore.promptWorkspaceSearch()"
+          >
+            <el-icon class="toolbar-link-icon"><Search /></el-icon>
+            工作区搜索
+          </el-button>
+        </div>
+        <ChatInput
+          :composer-mode="planMode ? 'plan' : 'agent'"
+          :plan-revise="planMode && planInEditorPending"
+          :streaming="isLoading"
+          @send="handleSendMessage"
+          @stop="chatStore.requestStopGeneration()"
           :disabled="isLoading"
-          @update:model-value="onSessionModelChange"
-        >
-          <el-option
-            v-for="m in gatewayModels"
-            :key="m.id"
-            :label="modelOptionLabel(m)"
-            :value="m.id"
-          />
-        </el-select>
-        <el-button
-          size="small"
-          text
-          type="primary"
-          :disabled="gatewayModelsLoading"
-          @click="chatStore.refreshGatewayModels()"
-        >
-          {{ gatewayModelsLoading ? '加载模型…' : '刷新模型' }}
-        </el-button>
-        <span
-          v-if="gatewayModelsListError"
-          class="chat-model-err"
-          :title="gatewayModelsListError"
-        >
-          列表不可用
-        </span>
+        />
       </div>
-      <div class="chat-input-toolbar">
-        <el-button
-          size="small"
-          text
-          :disabled="isLoading"
-          @click="chatStore.pickAttachedFiles()"
-        >
-          附加文件
-        </el-button>
-        <el-button
-          size="small"
-          text
-          :disabled="isLoading"
-          @click="chatStore.promptWorkspaceSearch()"
-        >
-          工作区搜索
-        </el-button>
-      </div>
-      <ChatInput
-        :composer-mode="planMode ? 'plan' : 'agent'"
-        :plan-revise="planMode && planInEditorPending"
-        :streaming="isLoading"
-        @send="handleSendMessage"
-        @stop="chatStore.requestStopGeneration()"
-        :disabled="isLoading"
-      />
     </div>
   </div>
 </template>
@@ -642,6 +660,8 @@ function exportSession() {
   min-height: 0;
   display: flex;
   flex-direction: column;
+  box-sizing: border-box;
+  padding: 0 var(--oc-pad-x, 12px) 12px;
 }
 
 .chat-header {
@@ -649,10 +669,14 @@ function exportSession() {
   justify-content: space-between;
   align-items: center;
   gap: 10px;
-  padding: 8px 12px;
   flex-shrink: 0;
-  border-bottom: 1px solid var(--vscode-panel-border);
-  background: var(--vscode-sideBarSectionHeader-background, var(--vscode-editor-background));
+  margin: 0 calc(-1 * var(--oc-pad-x, 12px));
+  padding: var(--oc-pad-y, 10px) var(--oc-pad-x, 12px);
+  border-bottom: var(--oc-border, 1px solid var(--vscode-panel-border));
+  background: var(
+    --oc-chrome-header,
+    var(--vscode-sideBarSectionHeader-background, var(--vscode-sideBar-background))
+  );
 }
 
 .chat-title {
@@ -736,9 +760,11 @@ function exportSession() {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 12px;
-  background: var(--vscode-editor-background);
-  /* 流式时脚本频繁设 scrollTop，smooth 会与脚本打架产生抖动 */
+  margin-top: var(--oc-gap, 8px);
+  padding: 12px 14px;
+  background: var(--oc-surface, var(--vscode-editor-background));
+  border: var(--oc-border, 1px solid var(--vscode-panel-border));
+  border-radius: var(--oc-radius, 8px);
   scroll-behavior: auto;
 }
 
@@ -1130,10 +1156,12 @@ details.assistant-reply-fold[open] > .assistant-reply-fold__summary .assistant-r
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 6px;
-  padding: 8px 10px 4px;
-  border-top: 1px solid var(--vscode-panel-border);
-  background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  gap: 8px;
+  margin-top: var(--oc-gap, 8px);
+  padding: 10px 12px;
+  border: var(--oc-border, 1px solid var(--vscode-panel-border));
+  border-radius: var(--oc-radius, 8px);
+  background: var(--oc-surface, var(--vscode-editor-background));
 }
 
 .plan-view-launch__row {
@@ -1164,14 +1192,21 @@ details.assistant-reply-fold[open] > .assistant-reply-fold__summary .assistant-r
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  padding: 6px 10px 0;
+  gap: 8px;
+  padding: 8px 12px;
   font-size: 11px;
   color: var(--vscode-descriptionForeground);
+  border-bottom: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
+  background: var(--oc-chrome, var(--vscode-sideBar-background));
 }
 
 .pending-context-label {
   flex-shrink: 0;
+  font-weight: 600;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  opacity: 0.85;
 }
 
 .pending-tag {
@@ -1180,40 +1215,96 @@ details.assistant-reply-fold[open] > .assistant-reply-fold__summary .assistant-r
   text-overflow: ellipsis;
 }
 
-.chat-model-toolbar {
+.composer-surface {
+  padding: 10px 12px 12px;
+  background: var(--oc-chrome, var(--vscode-sideBar-background));
+}
+
+.composer-model-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  padding: 6px 10px 0;
+  margin-bottom: 6px;
+}
+
+.composer-field-label {
+  flex-shrink: 0;
+  width: 2.25em;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--vscode-descriptionForeground);
+  user-select: none;
 }
 
 .chat-model-select {
-  min-width: 140px;
-  max-width: 240px;
+  min-width: 0;
   flex: 1;
+  max-width: min(100%, 280px);
 }
 
-.chat-model-err {
-  font-size: 11px;
-  color: var(--vscode-errorForeground, #f14c4c);
-  max-width: 100px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.chat-model-select :deep(.el-input__wrapper) {
+  background-color: var(--vscode-input-background) !important;
+  box-shadow: 0 0 0 1px var(--vscode-input-border, var(--vscode-panel-border)) inset !important;
+}
+
+.chat-model-select :deep(.el-input__wrapper:hover) {
+  box-shadow: 0 0 0 1px var(--vscode-focusBorder, var(--vscode-input-border)) inset !important;
+}
+
+.chat-model-select :deep(.el-input__inner) {
+  color: var(--vscode-input-foreground);
+}
+
+.composer-icon-btn {
+  flex-shrink: 0;
+  padding: 4px !important;
+  min-height: 28px;
+}
+
+.chat-model-err-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: default;
+  color: #fff;
+  background: var(--vscode-errorForeground, #f14c4c);
 }
 
 .chat-input-toolbar {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
-  padding: 4px 10px 0;
+  align-items: center;
+  gap: 2px;
+  margin-bottom: 6px;
+  padding-bottom: 2px;
+  border-bottom: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
+}
+
+.toolbar-link-btn {
+  padding: 2px 8px !important;
+  font-size: 12px;
+}
+
+.toolbar-link-icon {
+  margin-right: 4px;
+  font-size: 14px;
+  vertical-align: -2px;
 }
 
 .chat-input-container {
   flex-shrink: 0;
-  border-top: 1px solid var(--vscode-panel-border);
-  background: var(--vscode-sideBar-background, var(--vscode-editor-background));
-  box-shadow: 0 -2px 8px rgba(0, 0, 0, 0.06);
+  margin-top: var(--oc-gap, 8px);
+  border: var(--oc-border, 1px solid var(--vscode-panel-border));
+  border-radius: var(--oc-radius, 8px);
+  background: var(--oc-chrome, var(--vscode-sideBar-background));
+  overflow: hidden;
 }
 </style>

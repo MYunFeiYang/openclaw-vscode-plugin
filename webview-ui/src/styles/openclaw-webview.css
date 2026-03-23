@@ -13,14 +13,55 @@ body {
 }
 
 /**
- * Bridge Element Plus → VS Code theme tokens (webview).
+ * OpenClaw layout tokens + Element Plus → VS Code theme bridge
  */
+.openclaw-app {
+  /* 与侧栏内边距、圆角对齐 */
+  --oc-pad-x: 12px;
+  --oc-pad-y: 10px;
+  --oc-gap: 8px;
+  --oc-radius: 8px;
+  --oc-radius-sm: 6px;
+  --oc-border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
+  --oc-surface: var(--vscode-editor-background);
+  --oc-chrome: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  --oc-chrome-header: var(
+    --vscode-sideBarSectionHeader-background,
+    var(--vscode-sideBar-background, var(--vscode-editor-background))
+  );
+
+  font-size: 13px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* —— 顶栏 Tab —— */
+.openclaw-app .el-tabs.el-tabs--top > .el-tabs__header {
+  margin: 0;
+  background: var(--oc-chrome-header);
+  border-bottom: var(--oc-border);
+}
+
+.openclaw-app .el-tabs__nav-wrap {
+  padding: 0 var(--oc-pad-x);
+}
+
+.openclaw-app .el-tabs__nav-wrap::after {
+  display: none;
+}
+
 .openclaw-app .el-tabs__item {
   color: var(--vscode-descriptionForeground);
   font-size: 12px;
-  padding: 0 12px;
-  height: 32px;
-  line-height: 32px;
+  font-weight: 500;
+  padding: 0 14px;
+  height: 36px;
+  line-height: 36px;
+  transition: color 0.12s ease;
+}
+
+.openclaw-app .el-tabs__item:hover {
+  color: var(--vscode-foreground);
 }
 
 .openclaw-app .el-tabs__item.is-active {
@@ -29,13 +70,17 @@ body {
 }
 
 .openclaw-app .el-tabs__active-bar {
-  background-color: var(--vscode-focusBorder);
+  height: 2px;
+  border-radius: 1px 1px 0 0;
+  background-color: var(--vscode-focusBorder, var(--vscode-textLink-foreground));
 }
 
-.openclaw-app .el-tabs__nav-wrap {
-  padding: 0 4px;
+.openclaw-app .el-tabs__nav-next,
+.openclaw-app .el-tabs__nav-prev {
+  line-height: 36px;
 }
 
+/* —— 按钮 —— */
 .openclaw-app .el-button--primary {
   --el-button-bg-color: var(--vscode-button-background);
   --el-button-border-color: var(--vscode-button-background);
@@ -52,4 +97,40 @@ body {
 
 .openclaw-app .el-button.is-text:hover {
   color: var(--vscode-textLink-activeForeground);
+}
+
+/* —— 表单输入（设置页等） —— */
+.openclaw-app .el-input__wrapper,
+.openclaw-app .el-textarea__inner {
+  background-color: var(--vscode-input-background) !important;
+  box-shadow: 0 0 0 1px var(--vscode-input-border, var(--vscode-panel-border)) inset !important;
+}
+
+.openclaw-app .el-input__wrapper:hover,
+.openclaw-app .el-textarea__inner:hover {
+  box-shadow: 0 0 0 1px var(--vscode-focusBorder, var(--vscode-input-border)) inset !important;
+}
+
+.openclaw-app .el-input__wrapper.is-focus,
+.openclaw-app .el-textarea__inner:focus {
+  box-shadow: 0 0 0 1px var(--vscode-focusBorder) inset !important;
+}
+
+.openclaw-app .el-input__inner,
+.openclaw-app .el-textarea__inner {
+  color: var(--vscode-input-foreground);
+}
+
+.openclaw-app .el-form-item__label {
+  color: var(--vscode-foreground);
+  font-weight: 500;
+  font-size: 12px;
+}
+
+.openclaw-app .el-input-number {
+  width: 100%;
+}
+
+.openclaw-app .el-input-number .el-input__inner {
+  text-align: left;
 }
