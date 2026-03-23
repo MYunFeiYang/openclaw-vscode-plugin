@@ -56,7 +56,7 @@ export interface ChatRequest {
         maxContextLength: number;
         codeLanguage: string;
     };
-    /** 本会话所选模型 id；空则 chat.send 不传 model（Gateway 默认） */
+    /** 本会话所选模型 id（侧栏已通过 sessions.patch 同步；勿写入 chat.send，Gateway schema 不接受根级 model） */
     chatModel?: string;
 }
 
@@ -1200,8 +1200,6 @@ export class OpenClawService {
             Math.max(Number(this.configManager.get('maxWorkspaceFilesInPrompt')) || 20, 0),
             500
         );
-        const requestModel = String(request.chatModel ?? '').trim();
-
         const rawSel = ctx.selectedCode || '';
         const selectedSlice = rawSel.slice(0, maxSel);
         const selTrunc = rawSel.length > maxSel;
@@ -1270,12 +1268,7 @@ export class OpenClawService {
                 request.gatewaySessionKey && request.gatewaySessionKey.length > 0
                     ? request.gatewaySessionKey
                     : await this.ensurePluginSessionKey();
-            const content = await this.sendChatRequestOverWs(
-                messages,
-                sessionKey,
-                stream,
-                requestModel || undefined
-            );
+            const content = await this.sendChatRequestOverWs(messages, sessionKey, stream);
             const codeBlocks = this.parseCodeBlocksFromContent(content);
             return { text: content, codeBlocks };
         } catch (error) {
@@ -1758,9 +1751,7 @@ export class OpenClawService {
     private async sendChatRequestOverWs(
         messages: Array<{ role: string; content: string }>,
         sessionKey: string,
-        stream?: ChatStreamCallbacks,
-        /** 非空则写入 chat.send 的 `model` 字段 */
-        modelForRpc?: string
+        stream?: ChatStreamCallbacks
     ): Promise<string> {
         return new Promise((resolve, reject) => {
             const reqId = `chat-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
@@ -1812,10 +1803,6 @@ export class OpenClawService {
                 message: messageText,
                 idempotencyKey: reqId
             };
-            const mRpc = typeof modelForRpc === 'string' ? modelForRpc.trim() : '';
-            if (mRpc) {
-                params.model = mRpc;
-            }
 
             this.ws!.send(
                 JSON.stringify({
