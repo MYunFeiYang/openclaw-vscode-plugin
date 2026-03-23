@@ -308,6 +308,9 @@ export const useChatStore = defineStore('chat', () => {
           )
           break
         }
+        case 'chatStreamStopped':
+          finalizeChatStreamStopped()
+          break
       }
     })
 
@@ -417,6 +420,44 @@ export const useChatStore = defineStore('chat', () => {
     } else {
       nextPlanOpenReplacePending = false
     }
+  }
+
+  /** 用户点击「停止」：保留已流式内容，结束占位，不打开计划编辑器 */
+  function finalizeChatStreamStopped() {
+    isLoading.value = false
+    awaitingPlanReviewAfterReply = false
+    nextPlanOpenReplacePending = false
+
+    if (!currentSession.value) return
+
+    const s = currentSession.value
+    let idx = -1
+    for (let i = s.messages.length - 1; i >= 0; i--) {
+      if (s.messages[i].role === 'assistant' && s.messages[i].streaming) {
+        idx = i
+        break
+      }
+    }
+    if (idx >= 0) {
+      const cur = s.messages[idx]
+      const base = cur.content.trim()
+      const suffix = '\n\n---\n\n*（已停止生成）*'
+      s.messages[idx] = {
+        ...cur,
+        content: base.length > 0 ? base + suffix : '*（已停止生成）*',
+        streaming: false,
+        codeBlocks: undefined
+      }
+    }
+    s.updatedAt = new Date()
+    refreshSessionDisplayTitle(s)
+    maybePersistSessionSummary(s)
+    ElMessage.info('已停止生成')
+  }
+
+  function requestStopGeneration() {
+    if (!isLoading.value) return
+    sendMessage('stopChatGeneration')
   }
 
   /** 通知扩展关闭计划标签（用户取消 / 切会话 / 发新消息前会先关旧计划） */
@@ -624,6 +665,7 @@ export const useChatStore = defineStore('chat', () => {
     sendMessageToOpenClaw,
     deleteSession,
     switchSession,
-    requestSyncGatewaySessions: () => sendMessage('syncGatewaySessions')
+    requestSyncGatewaySessions: () => sendMessage('syncGatewaySessions'),
+    requestStopGeneration
   }
 })

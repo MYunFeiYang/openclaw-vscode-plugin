@@ -15,19 +15,30 @@
         <el-icon><Delete /></el-icon>
         清空
       </el-button>
-      <el-button
-        type="primary"
-        size="small"
-        class="input-send-btn"
-        @click="sendMessage"
-        :disabled="!inputText.trim() || disabled"
-        :loading="disabled"
-      >
-        <el-icon><Position /></el-icon>
-        {{
-          composerMode === 'plan' ? (planRevise ? '提交修订' : '生成计划') : '发送'
-        }}
-      </el-button>
+      <div class="input-actions-right">
+        <el-button
+          v-if="streaming"
+          size="small"
+          type="danger"
+          plain
+          @click="emit('stop')"
+        >
+          停止
+        </el-button>
+        <el-button
+          type="primary"
+          size="small"
+          class="input-send-btn"
+          @click="sendMessage"
+          :disabled="!inputText.trim() || disabled"
+          :loading="disabled"
+        >
+          <el-icon><Position /></el-icon>
+          {{
+            composerMode === 'plan' ? (planRevise ? '提交修订' : '生成计划') : '发送'
+          }}
+        </el-button>
+      </div>
     </div>
   </div>
 </template>
@@ -41,6 +52,8 @@ const props = defineProps<{
   composerMode?: 'agent' | 'plan'
   /** Plan 且已有待确认计划时：对当前草案提修改意见（与「新建计划」区分） */
   planRevise?: boolean
+  /** 正在等待助手回复：显示「停止」 */
+  streaming?: boolean
 }>()
 
 const inputPlaceholder = computed(() => {
@@ -54,6 +67,7 @@ const inputPlaceholder = computed(() => {
 
 const emit = defineEmits<{
   send: [text: string]
+  stop: []
 }>()
 
 const inputText = ref('')
@@ -90,6 +104,12 @@ function clearInput() {
   align-items: center;
   gap: 8px;
   margin-top: 6px;
+}
+
+.input-actions-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 :deep(.el-textarea__inner) {

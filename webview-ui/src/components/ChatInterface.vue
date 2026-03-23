@@ -182,6 +182,15 @@
       <div v-if="showGlobalLoading" class="loading-message">
         <el-icon class="is-loading"><Loading /></el-icon>
         <span>{{ globalLoadingLabel }}</span>
+        <el-button
+          size="small"
+          text
+          type="danger"
+          class="loading-message-stop"
+          @click="chatStore.requestStopGeneration()"
+        >
+          停止
+        </el-button>
       </div>
     </div>
 
@@ -224,7 +233,9 @@
       <ChatInput
         :composer-mode="planMode ? 'plan' : 'agent'"
         :plan-revise="planMode && planInEditorPending"
+        :streaming="isLoading"
         @send="handleSendMessage"
+        @stop="chatStore.requestStopGeneration()"
         :disabled="isLoading"
       />
     </div>
@@ -991,6 +1002,11 @@ details.assistant-reply-fold[open] > .assistant-reply-fold__summary .assistant-r
   padding: 8px 12px;
   color: var(--vscode-descriptionForeground);
   font-size: 11px;
+  flex-wrap: wrap;
+}
+
+.loading-message-stop {
+  margin-left: auto;
 }
 
 /* 有待执行计划：输入框上方快捷操作（与视图标题栏「执行计划」命令等价） */

@@ -1,5 +1,9 @@
 import * as vscode from 'vscode';
-import { OpenClawService, ChatRequest } from '../services/openclawService';
+import {
+    OpenClawService,
+    ChatRequest,
+    OPENCLAW_USER_ABORT_MESSAGE
+} from '../services/openclawService';
 import { PlanInEditorController } from '../services/planInEditorController';
 import type { GatewaySessionSummary, NormalizedSessionsList } from '../utils/gatewaySessions';
 
@@ -59,6 +63,13 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
                     case 'sendMessage':
                         await this.handleSendMessage(message as Record<string, unknown>);
                         break;
+                    case 'stopChatGeneration': {
+                        const cancelled = await this.openClawService.cancelPendingChatGeneration();
+                        if (!cancelled) {
+                            this.post({ type: 'chatStreamStopped' });
+                        }
+                        break;
+                    }
                     case 'getWorkspaceFiles':
                         await this.handleGetWorkspaceFiles();
                         break;
@@ -245,9 +256,14 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
                 codeBlocks: response.codeBlocks
             });
         } catch (error) {
+            const errMsg = error instanceof Error ? error.message : String(error);
+            if (errMsg === OPENCLAW_USER_ABORT_MESSAGE) {
+                this.post({ type: 'chatStreamStopped' });
+                return;
+            }
             this.post({
                 type: 'error',
-                message: error instanceof Error ? error.message : 'Unknown error'
+                message: errMsg || 'Unknown error'
             });
         }
     }

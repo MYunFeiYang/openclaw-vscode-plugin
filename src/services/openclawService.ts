@@ -109,6 +109,9 @@ The user clicked **Execute plan** in the IDE. They want implementation NOW, not 
 The next [User] block is the approved plan body (possibly edited in .openclawPlan). Follow it: use tools, edit files, run commands as needed. Deliver concrete changes; avoid responding with only a new high-level plan document. If something is blocked, say so briefly and do what you can.
 用户在 IDE 中已确认**执行本计划**。下一条 [User] 为计划正文（可能已在 .openclawPlan 中编辑）。请**立即落实**：可调用工具、改文件、执行命令；以交付结果为主，不要只再输出一份「计划书」。若确有阻碍可简短说明并尽量推进。`;
 
+/** 用户点击侧栏「停止」：reject 与真实错误区分 */
+export const OPENCLAW_USER_ABORT_MESSAGE = 'OPENCLAW_USER_ABORT';
+
 export type ChatStreamActivity = {
     kind: 'tool' | 'lifecycle' | 'chat' | 'session.tool';
     line: string;
@@ -134,6 +137,10 @@ type PendingChatEntry = {
     resolve: (text: string) => void;
     reject: (err: Error) => void;
     chunks: string[];
+    /** 本条 chat.send 的会话，供 `chat.abort` */
+    sessionKey: string;
+    /** Gateway / agent 侧 runId（ack 或事件里出现后记下，abort 时更准） */
+    serverRunId?: string;
     /** Reset idle timeout when Gateway sends streaming / in-progress frames */
     bumpChatTimeout?: () => void;
     onDelta?: (text: string) => void;
@@ -346,11 +353,47 @@ export class OpenClawService {
         return false;
     }
 
+    /**
+     * 中止当前进行中的 chat.send：先尽力调用 Gateway **`chat.abort`**（OpenClaw `ChatAbortParamsSchema`：`sessionKey` + 可选 `runId`），再本地 reject。
+     * 旧版 Gateway 若无此方法会打日志并仍做本地取消。
+     */
+    async cancelPendingChatGeneration(): Promise<boolean> {
+        const unique = [...new Set(this.pendingChat.values())];
+        if (unique.length === 0) {
+            return false;
+        }
+        for (const entry of unique) {
+            try {
+                if (this.ws && this.isConnected && entry.sessionKey?.trim()) {
+                    const params: Record<string, unknown> = { sessionKey: entry.sessionKey.trim() };
+                    const rid = entry.serverRunId?.trim();
+                    if (rid) {
+                        params.runId = rid;
+                    }
+                    await this.sendGatewayRpc('chat.abort', params);
+                }
+            } catch (e) {
+                console.warn('OpenClaw: chat.abort failed (local stop still applied):', e);
+            }
+            if (this.pendingChatHasEntry(entry)) {
+                this.rejectPendingChatEntry(entry, new Error(OPENCLAW_USER_ABORT_MESSAGE));
+            }
+        }
+        return true;
+    }
+
     /** Gateway may use state "final" or other terminal labels. */
     private isTerminalChatState(state: unknown): boolean {
         if (typeof state !== 'string') return false;
         const s = state.toLowerCase();
-        return s === 'final' || s === 'complete' || s === 'completed' || s === 'done' || s === 'success';
+        return (
+            s === 'final' ||
+            s === 'complete' ||
+            s === 'completed' ||
+            s === 'done' ||
+            s === 'success' ||
+            s === 'aborted'
+        );
     }
 
     private clampActivityString(s: string, max: number): string {
@@ -502,6 +545,14 @@ export class OpenClawService {
             if (s.length > 0 && !this.pendingChat.has(s)) {
                 this.pendingChat.set(s, entry);
             }
+        }
+    }
+
+    private notePendingServerRunId(entry: PendingChatEntry, runId: unknown): void {
+        if (runId == null) return;
+        const s = typeof runId === 'string' ? runId.trim() : String(runId).trim();
+        if (s.length > 0) {
+            entry.serverRunId = s;
         }
     }
 
@@ -686,6 +737,7 @@ export class OpenClawService {
                                 const inProgress = ['started', 'pending', 'running', 'streaming', 'queued', 'processing'].includes(st);
                                 if (inProgress) {
                                     this.aliasPendingChatKeys(pending, pl.runId, pl.jobId, pl.id);
+                                    this.notePendingServerRunId(pending, pl.runId);
                                     pending.bumpChatTimeout?.();
                                     if (!pending.seenChatAck && pending.onActivity) {
                                         pending.seenChatAck = true;
@@ -705,6 +757,7 @@ export class OpenClawService {
                                 // Ack-style ok with no body yet — keep waiting (avoid resolve('') so UI stays correct)
                                 if (pl.runId != null || pl.jobId != null || Object.keys(pl).length === 0) {
                                     this.aliasPendingChatKeys(pending, pl.runId, pl.jobId, pl.id);
+                                    this.notePendingServerRunId(pending, pl.runId);
                                     pending.bumpChatTimeout?.();
                                     if (!pending.seenChatAck && pending.onActivity) {
                                         pending.seenChatAck = true;
@@ -723,6 +776,9 @@ export class OpenClawService {
                     if (this.pendingChat.size > 0 && msg.type === 'event' && (msg.event === 'chat' || msg.event === 'agent')) {
                         const p = msg.payload as Record<string, unknown> | undefined;
                         const pending = this.findPendingForChatPayload(p);
+                        if (pending && p?.runId != null) {
+                            this.notePendingServerRunId(pending, p.runId);
+                        }
                         const stRaw = p?.state;
                         const st = typeof stRaw === 'string' ? stRaw.toLowerCase() : '';
                         const isErr = st === 'error' || st === 'failed';
@@ -745,6 +801,9 @@ export class OpenClawService {
                     if (this.pendingChat.size > 0 && msg.type === 'event' && msg.event === 'agent') {
                         const p = msg.payload as Record<string, unknown> | undefined;
                         const pending = this.findPendingForChatPayload(p);
+                        if (pending && p?.runId != null) {
+                            this.notePendingServerRunId(pending, p.runId);
+                        }
                         const stream = typeof p?.stream === 'string' ? p.stream : '';
                         const data = p?.data as Record<string, unknown> | undefined;
 
@@ -1358,6 +1417,7 @@ export class OpenClawService {
                     reject(err);
                 },
                 chunks: [],
+                sessionKey,
                 onDelta: stream?.onDelta,
                 onActivity: stream?.onActivity
             };

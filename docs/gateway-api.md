@@ -35,6 +35,7 @@
 | 删除会话 | `sessions.delete`（`req`） | `sessionKey`（或兼容字段名，见 `openclawService`）。**本地占位** `openclaw-vscode-<16位hex>` 不调用 RPC；若 RPC 报「会话不存在」亦视为成功并刷新列表。**侧栏删除**仅限本扩展创建过的 key（持久化 **`openclaw.extensionCreatedSessionKeys`** + 上述 fallback 模式）；其它 Gateway 会话不可从 VS Code 侧栏删。 |
 | 会话（兼容） | — | 若 Gateway **未实现** `sessions.create`（或错误文案被识别为「方法不存在」），扩展会生成本地 **`openclaw-vscode-<hex>`** 占位；**多数正式 Gateway 不会接受该 key**，`chat.send` 可能失败。**请升级**至官方 [`server-methods-list.ts`](https://github.com/openclaw/openclaw/blob/main/src/gateway/server-methods-list.ts) 中含 **`sessions.create`** 的版本。 |
 | 发消息 | `chat.send`（`req`） | `sessionKey`, `message`, `idempotencyKey`。本扩展将 workspace 上下文包在 `[Context]`，用户话在 `[User]`；侧栏 **Plan** 模式开启时再在 `[User]` 前插入 plan 向 system（**Agent** 不注入）。**执行计划**跟进而非普通发消息时另注入「执行阶段」system，与 plan 向指令互斥。 |
+| 停止回复 | `chat.abort`（`req`） | `sessionKey` 必填，`runId` 可选（`logs-chat.ts` / `ChatAbortParamsSchema`）。侧栏 **「停止」** 在清理本地 pending 前 **await** 此 RPC；无 `runId` 时仍发 abort（依赖 Gateway 按会话处理）。 |
 | 收回复 | `event: "chat"` | **`payload.state === "final"`** 时从 `payload.message` 取正文；代码中对 `agent`、`session.message` 等有兜底解析 |
 
 ### 与官方文档：中间态有没有「写进文档」？
