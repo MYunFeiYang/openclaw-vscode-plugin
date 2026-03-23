@@ -5,41 +5,6 @@
         {{ currentSession?.title || '新会话' }}
       </h3>
       <div class="chat-header-right">
-        <el-tooltip
-          placement="bottom"
-          :show-after="400"
-          content="Agent：直接对话执行任务。Plan：有待执行时可随时「执行计划」或先「查看计划」编辑；执行后会自动切回 Agent 并带「落实计划」指令。「放弃计划」= 不执行并结束待办。有待执行时发消息=自动修订同文件；执行或放弃后再发=新建计划文件。模式会记住。"
-        >
-          <div
-            class="composer-mode-switch"
-            role="tablist"
-            aria-label="Agent / Plan 模式"
-            @click.stop
-          >
-            <button
-              type="button"
-              role="tab"
-              :aria-selected="!planMode"
-              class="mode-pill"
-              :class="{ active: !planMode }"
-              :disabled="isLoading"
-              @click="chatStore.setPlanMode(false)"
-            >
-              Agent
-            </button>
-            <button
-              type="button"
-              role="tab"
-              :aria-selected="planMode"
-              class="mode-pill mode-pill--plan"
-              :class="{ active: planMode }"
-              :disabled="isLoading"
-              @click="chatStore.setPlanMode(true)"
-            >
-              Plan
-            </button>
-          </div>
-        </el-tooltip>
       <el-dropdown
         class="chat-header-dropdown"
         trigger="click"
@@ -261,54 +226,93 @@
         </el-tag>
       </div>
       <div class="composer-surface">
-        <div v-if="currentSession" class="composer-model-row">
-          <span class="composer-field-label" title="本会话使用的模型；与 Gateway sessions.patch 同步"
-            >模型</span
-          >
-          <el-select
-            :model-value="sessionModelId"
-            class="chat-model-select"
-            size="small"
-            filterable
-            clearable
-            allow-create
-            default-first-option
-            placeholder="默认（由 Gateway 决定）"
-            :disabled="isLoading"
-            @update:model-value="onSessionModelChange"
-          >
-            <el-option
-              v-for="m in gatewayModels"
-              :key="m.id"
-              :label="modelOptionLabel(m)"
-              :value="m.id"
-            />
-          </el-select>
+        <div class="composer-options-row">
           <el-tooltip
             placement="top"
-            :show-after="300"
-            :content="
-              gatewayModelsLoading ? '正在拉取 models.list…' : '重新从 Gateway 拉取模型列表'
-            "
+            :show-after="400"
+            content="Agent：直接对话执行任务。Plan：有待执行时可随时「执行计划」或先「查看计划」编辑；执行后会自动切回 Agent 并带「落实计划」指令。「放弃计划」= 不执行并结束待办。有待执行时发消息=自动修订同文件；执行或放弃后再发=新建计划文件。模式会记住。"
           >
-            <el-button
-              class="composer-icon-btn"
-              size="small"
-              text
-              :loading="gatewayModelsLoading"
-              :disabled="gatewayModelsLoading"
-              @click="chatStore.refreshGatewayModels()"
+            <div
+              class="composer-mode-switch"
+              role="tablist"
+              aria-label="Agent / Plan 模式"
+              @click.stop
             >
-              <el-icon><Refresh /></el-icon>
-            </el-button>
+              <button
+                type="button"
+                role="tab"
+                :aria-selected="!planMode"
+                class="mode-pill"
+                :class="{ active: !planMode }"
+                :disabled="isLoading"
+                @click="chatStore.setPlanMode(false)"
+              >
+                Agent
+              </button>
+              <button
+                type="button"
+                role="tab"
+                :aria-selected="planMode"
+                class="mode-pill mode-pill--plan"
+                :class="{ active: planMode }"
+                :disabled="isLoading"
+                @click="chatStore.setPlanMode(true)"
+              >
+                Plan
+              </button>
+            </div>
           </el-tooltip>
-          <el-tooltip
-            v-if="gatewayModelsListError"
-            placement="top"
-            :content="gatewayModelsListError"
-          >
-            <span class="chat-model-err-dot" aria-label="模型列表不可用">!</span>
-          </el-tooltip>
+          <div v-if="currentSession" class="composer-model-controls">
+            <span
+              class="composer-field-label"
+              title="本会话使用的模型；与 Gateway sessions.patch 同步"
+              >模型</span
+            >
+            <el-select
+              :model-value="sessionModelId"
+              class="chat-model-select"
+              size="small"
+              filterable
+              clearable
+              allow-create
+              default-first-option
+              placeholder="默认（由 Gateway 决定）"
+              :disabled="isLoading"
+              @update:model-value="onSessionModelChange"
+            >
+              <el-option
+                v-for="m in gatewayModels"
+                :key="m.id"
+                :label="modelOptionLabel(m)"
+                :value="m.id"
+              />
+            </el-select>
+            <el-tooltip
+              placement="top"
+              :show-after="300"
+              :content="
+                gatewayModelsLoading ? '正在拉取 models.list…' : '重新从 Gateway 拉取模型列表'
+              "
+            >
+              <el-button
+                class="composer-icon-btn"
+                size="small"
+                text
+                :loading="gatewayModelsLoading"
+                :disabled="gatewayModelsLoading"
+                @click="chatStore.refreshGatewayModels()"
+              >
+                <el-icon><Refresh /></el-icon>
+              </el-button>
+            </el-tooltip>
+            <el-tooltip
+              v-if="gatewayModelsListError"
+              placement="top"
+              :content="gatewayModelsListError"
+            >
+              <span class="chat-model-err-dot" aria-label="模型列表不可用">!</span>
+            </el-tooltip>
+          </div>
         </div>
         <div class="chat-input-toolbar">
           <el-button
@@ -1220,12 +1224,21 @@ details.assistant-reply-fold[open] > .assistant-reply-fold__summary .assistant-r
   background: var(--oc-chrome, var(--vscode-sideBar-background));
 }
 
-.composer-model-row {
+.composer-options-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.composer-model-controls {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  margin-bottom: 6px;
+  flex: 1;
+  min-width: 0;
 }
 
 .composer-field-label {
@@ -1239,8 +1252,8 @@ details.assistant-reply-fold[open] > .assistant-reply-fold__summary .assistant-r
 
 .chat-model-select {
   min-width: 0;
-  flex: 1;
-  max-width: min(100%, 280px);
+  flex: 1 1 140px;
+  max-width: min(100%, 320px);
 }
 
 .chat-model-select :deep(.el-input__wrapper) {

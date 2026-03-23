@@ -213,6 +213,11 @@
           "default": "c5ade0dfe235f65bd6388f6c9378cb6abc104a4f534c21a5",
           "description": "Gateway 鉴权 Token（与 connect 时 auth.token 一致；侧栏「设置」可改并保存）"
         },
+        "openclaw.autoConnect": {
+          "type": "boolean",
+          "default": true,
+          "description": "扩展激活时若已配置 Token，自动连接 Gateway（失败不弹窗，可侧栏手动连接）"
+        },
         "openclaw.temperature": {
           "type": "number",
           "default": 0.2,

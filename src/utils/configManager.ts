@@ -4,6 +4,8 @@ export interface OpenClawConfig {
     host: string;
     port: number;
     apiKey: string;
+    /** 激活时自动连接 Gateway（需有效 apiKey） */
+    autoConnect: boolean;
     temperature: number;
     maxContextLength: number;
     enableAutocomplete: boolean;
@@ -53,6 +55,18 @@ export class ConfigManager {
 
     async deleteGlobalState(key: string): Promise<void> {
         await this.context.globalState.update(key, undefined);
+    }
+
+    getWorkspaceState<T>(key: string): T | undefined {
+        return this.context.workspaceState.get(key);
+    }
+
+    async setWorkspaceState<T>(key: string, value: T): Promise<void> {
+        await this.context.workspaceState.update(key, value);
+    }
+
+    async deleteWorkspaceState(key: string): Promise<void> {
+        await this.context.workspaceState.update(key, undefined);
     }
 
     async getSecret(key: string): Promise<string | undefined> {

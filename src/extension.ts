@@ -233,6 +233,12 @@ export function activate(context: vscode.ExtensionContext) {
     });
 
     context.subscriptions.push(
+        vscode.workspace.onDidChangeWorkspaceFolders(() => {
+            openClawService.reloadWorkspaceSessionFromStorage();
+            if (openClawService.getConnectionStatus()) {
+                void mainViewProvider.refreshGatewaySessions();
+            }
+        }),
         activityTreeView,
         autocompleteDisposable,
         connectCommand,
@@ -259,6 +265,37 @@ export function activate(context: vscode.ExtensionContext) {
     } catch (e) {
         console.warn('OpenClaw: could not create status bar item', e);
     }
+
+    void (async () => {
+        const oc = vscode.workspace.getConfiguration('openclaw');
+        if (oc.get<boolean>('autoConnect') !== true) {
+            return;
+        }
+        if (openClawService.getConnectionStatus()) {
+            return;
+        }
+        const token = String(oc.get<string>('apiKey') ?? '').trim();
+        if (!token) {
+            console.log('OpenClaw: autoConnect skipped (no openclaw.apiKey)');
+            return;
+        }
+        const host = String(oc.get<string>('host') ?? '').trim();
+        if (!host) {
+            return;
+        }
+        try {
+            await openClawService.connect();
+            syncOpenclawGatewayContext(true);
+            mainViewProvider.notifyGatewayConnected();
+            refreshOpenclawStatusBar();
+            console.log('OpenClaw: auto-connected to Gateway');
+        } catch (e) {
+            console.warn(
+                'OpenClaw: autoConnect failed (use sidebar Connect when Gateway is ready):',
+                e instanceof Error ? e.message : e
+            );
+        }
+    })();
 }
 
 export function deactivate() {

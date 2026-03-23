@@ -754,8 +754,24 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
                 });
                 return;
             }
-            const raw = await this.openClawService.listGatewaySessions();
-            const { sorted, preferKey } = this.openClawService.pickDefaultGatewaySessionAfterList(raw);
+            await this.openClawService.ensureWorkspaceSessionStorageReady();
+            let raw = await this.openClawService.listGatewaySessions();
+            let { sorted, preferKey } = this.openClawService.pickDefaultGatewaySessionAfterList(raw);
+
+            if (preferKey === undefined && !this.openClawService.isWorkspaceChatBootstrapped()) {
+                try {
+                    const newKey = await this.openClawService.createSessionOnGateway('OpenClaw VS Code');
+                    const raw2 = await this.openClawService.listGatewaySessions();
+                    const pick2 = this.openClawService.pickGatewaySessionAfterCreate(newKey, raw2);
+                    sorted = pick2.sorted;
+                    preferKey = pick2.preferKey;
+                } catch (err) {
+                    console.warn('OpenClaw: 工作区首次同步自动新建会话失败:', err);
+                    await this.openClawService.markWorkspaceChatBootstrapped();
+                    preferKey = sorted[0]?.key;
+                }
+            }
+
             if (preferKey) {
                 void this.openClawService.rememberGatewaySessionSelection(preferKey);
             }
