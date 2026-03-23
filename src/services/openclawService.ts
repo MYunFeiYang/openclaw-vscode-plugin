@@ -97,6 +97,12 @@ const PLUGIN_SESSION_KEY_STATE = 'openclaw.pluginSessionKey';
 const LAST_UI_GATEWAY_SESSION_KEY = 'openclaw.lastUiGatewaySessionKey';
 /** workspaceState：已选过会话或完成首次同步；为 false/缺省时首次同步会新建会话（不抢 Gateway 其它端 active） */
 const WORKSPACE_CHAT_BOOTSTRAPPED_KEY = 'openclaw.workspaceChatBootstrapped';
+/**
+ * workspaceState：本工作区在插件里用过/新建过的 Gateway session key；侧栏列表仅展示此集合与 Gateway 的交集，
+ * 避免同一 Gateway 上其它项目或其它端的会话混在一起。
+ */
+const WORKSPACE_KNOWN_SESSION_KEYS_STATE = 'openclaw.workspaceKnownSessionKeys';
+const WORKSPACE_KNOWN_SESSION_KEYS_MAX = 200;
 /** 由本扩展 `allocatePluginSessionKey` 分配过的 session key（可侧栏删除）；非此集合且非本地 fallback 的会话不可删 */
 const EXTENSION_CREATED_SESSION_KEYS_STATE = 'openclaw.extensionCreatedSessionKeys';
 const EXTENSION_CREATED_SESSION_KEYS_MAX = 200;
@@ -232,6 +238,64 @@ export class OpenClawService {
     async ensureWorkspaceSessionStorageReady(): Promise<void> {
         await this.migrateLegacyGlobalSessionKeysToWorkspace();
         this.reloadWorkspaceSessionFromStorage();
+        await this.seedWorkspaceKnownSessionKeysFromMementoIfEmpty();
+    }
+
+    private getWorkspaceKnownSessionKeys(): string[] {
+        const raw = this.configManager.getWorkspaceState<unknown>(WORKSPACE_KNOWN_SESSION_KEYS_STATE);
+        if (!Array.isArray(raw)) return [];
+        return raw
+            .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+            .map((x) => x.trim());
+    }
+
+    private getWorkspaceKnownSessionKeySet(): Set<string> {
+        return new Set(this.getWorkspaceKnownSessionKeys());
+    }
+
+    private async persistWorkspaceKnownSessionKeys(keys: string[]): Promise<void> {
+        const seen = new Set<string>();
+        const dedup: string[] = [];
+        for (const k of keys) {
+            const t = String(k).trim();
+            if (!t || seen.has(t)) continue;
+            seen.add(t);
+            dedup.push(t);
+        }
+        while (dedup.length > WORKSPACE_KNOWN_SESSION_KEYS_MAX) {
+            dedup.shift();
+        }
+        await this.configManager.setWorkspaceState(WORKSPACE_KNOWN_SESSION_KEYS_STATE, dedup);
+    }
+
+    /** 本会话 key 记入当前工作区；侧栏列表仅展示已登记过的会话（与同 Gateway 其它工作区隔离）。 */
+    async registerWorkspaceSessionKey(sessionKey: string): Promise<void> {
+        const k = String(sessionKey).trim();
+        if (!k) return;
+        const cur = this.getWorkspaceKnownSessionKeys();
+        if (cur.includes(k)) return;
+        await this.persistWorkspaceKnownSessionKeys([...cur, k]);
+    }
+
+    private async unregisterWorkspaceSessionKey(sessionKey: string): Promise<void> {
+        const k = String(sessionKey).trim();
+        if (!k) return;
+        const cur = this.getWorkspaceKnownSessionKeys();
+        const next = cur.filter((x) => x !== k);
+        if (next.length === cur.length) return;
+        await this.persistWorkspaceKnownSessionKeys(next);
+    }
+
+    /** 升级或首次：若尚未有登记集合，用当前 workspace 的 plugin / lastUi 种子填充，避免丢已有选中会话。 */
+    private async seedWorkspaceKnownSessionKeysFromMementoIfEmpty(): Promise<void> {
+        if (this.getWorkspaceKnownSessionKeys().length > 0) return;
+        const plug = this.configManager.getWorkspaceState<string>(PLUGIN_SESSION_KEY_STATE)?.trim();
+        const last = this.configManager.getWorkspaceState<string>(LAST_UI_GATEWAY_SESSION_KEY)?.trim();
+        const add: string[] = [];
+        if (plug) add.push(plug);
+        if (last && last !== plug) add.push(last);
+        if (add.length === 0) return;
+        await this.persistWorkspaceKnownSessionKeys(add);
     }
 
     /** 工作区切换后由 extension 调用：从 workspaceState 重载 plugin 指针 */
@@ -1222,6 +1286,7 @@ export class OpenClawService {
 
     /** Gateway 会话列表（sessions.list）。须已 WebSocket 连接。 */
     async listGatewaySessions(): Promise<NormalizedSessionsList> {
+        await this.ensureWorkspaceSessionStorageReady();
         const attempts: Record<string, unknown>[] = [
             { limit: 200, includeDerivedTitles: true, includeLastMessage: true },
             { limit: 200, includeDerivedTitles: true },
@@ -1234,6 +1299,16 @@ export class OpenClawService {
             try {
                 const payload = await this.sendGatewayRpc('sessions.list', params as Record<string, unknown>);
                 const norm = normalizeSessionsListPayload(payload);
+                const allowed = this.getWorkspaceKnownSessionKeySet();
+                if (allowed.size > 0) {
+                    norm.sessions = norm.sessions.filter((s) => allowed.has(s.key));
+                    if (norm.activeSessionKey && !allowed.has(norm.activeSessionKey)) {
+                        norm.activeSessionKey = undefined;
+                    }
+                } else {
+                    norm.sessions = [];
+                    norm.activeSessionKey = undefined;
+                }
                 this.mergeSessionModelsFromGatewayList(norm.sessions);
                 void this.persistSessionModels();
                 return norm;
@@ -1271,6 +1346,7 @@ export class OpenClawService {
         await this.configManager.setWorkspaceState(PLUGIN_SESSION_KEY_STATE, k);
         this.pluginSessionKey = k;
         await this.configManager.setWorkspaceState(WORKSPACE_CHAT_BOOTSTRAPPED_KEY, true);
+        await this.registerWorkspaceSessionKey(k);
     }
 
     getSessionModel(sessionKey: string): string {
@@ -1484,6 +1560,7 @@ export class OpenClawService {
             await clearPluginIfMatch();
             await this.forgetExtensionCreatedSession(sessionKey);
             await this.removePersistedSessionLabel(sessionKey);
+            await this.unregisterWorkspaceSessionKey(sessionKey);
             console.log('OpenClaw: 本地占位会话，跳过 Gateway sessions.delete:', sessionKey);
             return;
         }
@@ -1496,6 +1573,7 @@ export class OpenClawService {
                 await clearPluginIfMatch();
                 await this.forgetExtensionCreatedSession(sessionKey);
                 await this.removePersistedSessionLabel(sessionKey);
+                await this.unregisterWorkspaceSessionKey(sessionKey);
                 return;
             } catch (e) {
                 lastErr = e instanceof Error ? e : new Error(String(e));
@@ -1504,6 +1582,7 @@ export class OpenClawService {
                     await clearPluginIfMatch();
                     await this.forgetExtensionCreatedSession(sessionKey);
                     await this.removePersistedSessionLabel(sessionKey);
+                    await this.unregisterWorkspaceSessionKey(sessionKey);
                     return;
                 }
             }
@@ -1532,6 +1611,7 @@ export class OpenClawService {
                 this.pluginSessionKey = created;
                 await this.configManager.setWorkspaceState(PLUGIN_SESSION_KEY_STATE, created);
                 await this.rememberExtensionCreatedSession(created);
+                await this.registerWorkspaceSessionKey(created);
                 console.log('OpenClaw: allocatePluginSessionKey (sessions.create):', created);
                 return created;
             }
@@ -1544,6 +1624,7 @@ export class OpenClawService {
                     this.pluginSessionKey = created;
                     await this.configManager.setWorkspaceState(PLUGIN_SESSION_KEY_STATE, created);
                     await this.rememberExtensionCreatedSession(created);
+                    await this.registerWorkspaceSessionKey(created);
                     console.log('OpenClaw: allocatePluginSessionKey (sessions.create displayName):', created);
                     return created;
                 }
@@ -1568,6 +1649,7 @@ export class OpenClawService {
         this.pluginSessionKey = fallback;
         await this.configManager.setWorkspaceState(PLUGIN_SESSION_KEY_STATE, fallback);
         await this.rememberExtensionCreatedSession(fallback);
+        await this.registerWorkspaceSessionKey(fallback);
         console.warn(
             'OpenClaw: 已生成本地 sessionKey（非 main）。若 chat.send 失败，请升级含 sessions.create 的 Gateway。',
             fallback
@@ -1601,6 +1683,7 @@ export class OpenClawService {
             if (prefer) {
                 this.pluginSessionKey = prefer;
                 await this.configManager.setWorkspaceState(PLUGIN_SESSION_KEY_STATE, prefer);
+                await this.registerWorkspaceSessionKey(prefer);
                 console.log('OpenClaw: ensurePluginSessionKey 复用已有会话（未新建）:', prefer);
                 return prefer;
             }

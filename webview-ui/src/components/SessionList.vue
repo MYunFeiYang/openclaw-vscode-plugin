@@ -17,7 +17,8 @@
     </div>
     <el-scrollbar class="session-items">
       <p v-if="chatStore.sessions.length === 0" class="session-empty-hint">
-        会话来自 OpenClaw Gateway。请先 <strong>Connect</strong>，再点「新建」或等待列表同步。
+        仅显示<strong>当前工作区</strong>在插件里用过或新建的会话（与 Gateway 列表求交）。请先
+        <strong>Connect</strong>，再点「新建」或等待同步；其它项目/其它端的会话不会出现在此列表。
       </p>
       <div
         v-for="s in chatStore.sessions"
