@@ -744,6 +744,9 @@ export const useChatStore = defineStore('chat', () => {
     awaitingPlanReviewAfterReply = false
     nextPlanOpenReplacePending = false
 
+    const errText = typeof error === 'string' ? error.trim() : String(error)
+    /** 错误提示由扩展主进程 `showErrorMessage` 弹出；此处只更新气泡，避免侧栏内 ElMessage 不可见 */
+
     if (!currentSession.value) return
 
     const s = currentSession.value
@@ -758,8 +761,8 @@ export const useChatStore = defineStore('chat', () => {
       const cur = s.messages[idx]
       const content =
         cur.content.trim().length > 0
-          ? `${cur.content}\n\n---\n\n⚠️ ${error}`
-          : `抱歉，出现了错误: ${error}`
+          ? `${cur.content}\n\n---\n\n⚠️ ${errText}`
+          : `抱歉，出现了错误: ${errText}`
       s.messages[idx] = { ...cur, streaming: false, content }
       return
     }
@@ -767,7 +770,7 @@ export const useChatStore = defineStore('chat', () => {
     s.messages.push({
       id: (Date.now() + 1).toString(),
       role: 'assistant',
-      content: `抱歉，出现了错误: ${error}`,
+      content: `抱歉，出现了错误: ${errText}`,
       timestamp: new Date()
     })
   }

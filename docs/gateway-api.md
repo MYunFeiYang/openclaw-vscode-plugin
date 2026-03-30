@@ -53,7 +53,7 @@
 1. **`chat` delta 的 `dropIfSlow`**：官方实现可对 delta 广播 **丢帧**；侧栏可能比 Web 少几帧。扩展已用 **`agent` + `stream === "assistant"`** 的 `data.text` / `content` 做 **onDelta 回退**（仅推变长的文本，避免短片段覆盖）。
 2. **工具过程是否到你这条连接**：`chat.send` 路径下，Gateway 仅在 connect **`caps` 含 `tool-events`** 时于 `onAgentRunStart` 调用 **`registerToolEventRecipient`**，否则 **`agent` `stream: "tool"`** 不会投递到本连接（见 `server-methods/chat.ts`）。镜像 **`session.tool`** 另需 **`sessions.subscribe`**（`sessionEventSubscribers`）；本扩展已带 **`tool-events`**，并 best-effort **`sessions.subscribe`** / 断开时 **`sessions.unsubscribe`**。
 3. **`sessions.messages.subscribe`**：用于按会话订阅 **`session.message`** 等（`params: { key }`）。聊天「过程」里的工具行主要来自 **`session.tool`** + 上述 **`sessions.subscribe`**；若仍需与 Web 完全一致的消息流，可再评估是否增加 `sessions.messages.subscribe`。
-4. **`session.message`**：扩展在收到 **非空正文** 时仍会 **直接结束** pending（与历史兜底逻辑一致）。若某版本把 `session.message` 当 **纯增量**、且后面还有 `chat.final`，理论上可能 **提前收尾**；目前主流程以 **`chat` 终态**为准，遇异常再排查抓包。
+4. **`session.message`**：扩展**仅**用于续期超时（`bumpChatTimeout`），**不再**用其正文结束 pending，避免「实时侧空/短、而 `chat.history` 已是全文」的错序；**收尾以 `event:chat` / `event:agent` 终态**（及流式累计）为准。
 
 ### 「思考链 / reasoning」是否在文档里要求展示？
 
@@ -65,6 +65,20 @@
 
 - **`probeGatewayWebSocket()`**：临时 WebSocket，与正式 **`connect()`** 相同的 `connect.challenge` → `connect` → `hello-ok` 握手（`connect({ ephemeral: true, … })`），成功后关连接；**不**走 HTTP。
 - 用户聊天需持久 WebSocket 已连接并成功 `connect`（含 `sessions.create` / `sessions.subscribe` 等后续步骤）。
+
+### 与官方实现对齐：`tick` 保活（已对照主仓库）
+
+以下与 **OpenClaw 主仓库**当前实现一致，便于区分「扩展行为」与「CLI / Control UI 所用 `GatewayClient`」。
+
+| 位置 | 行为 |
+|------|------|
+| **Gateway** [`server-maintenance.ts`](https://github.com/openclaw/openclaw/blob/main/src/gateway/server-maintenance.ts) | 每 **`TICK_INTERVAL_MS`**（[`server-constants.ts`](https://github.com/openclaw/openclaw/blob/main/src/gateway/server-constants.ts)，默认 **30s**）`broadcast("tick", { ts }, { dropIfSlow: true })`，注释为 *periodic keepalive*。 |
+| **官方 WebSocket 客户端** [`src/gateway/client.ts`](https://github.com/openclaw/openclaw/blob/main/src/gateway/client.ts) | `hello-ok` 后使用 `policy.tickIntervalMs`（默认 30s）；收到 **`event === "tick"`** 时更新 `lastTick`；若超过约 **`2 * tickIntervalMs`** 未收到 tick 则 **`ws.close(4000, "tick timeout")`**（**客户端主动**断线）。 |
+| **本扩展** `openclawService.ts` | 对未单独处理的 **`type: "event"`** 直接忽略（**含 `tick` / `health` / `heartbeat` 广播**），**不**实现与官方相同的 tick 超时断线。 |
+
+因此：**浏览器 Web UI**（若走官方 client + tick 监听）与 **VS Code 扩展**在「是否因长时间无 `tick` 而自断」上**可以表现不同**；扩展也不会因 `dropIfSlow` 丢 tick 而触发官方 client 那种 watchdog。两边仍是**不同 WebSocket 连接**；一端断线不代表另一端断线。
+
+Gateway 侧 **握手超时** 与 [`handshake-timeouts.ts`](https://github.com/openclaw/openclaw/blob/main/src/gateway/handshake-timeouts.ts) 默认 **10s**（`OPENCLAW_HANDSHAKE_TIMEOUT_MS` 可覆盖）对齐；本扩展连接阶段 **`options.timeoutMs` 默认 10s**（`connect({ ephemeral: true })` 用于设置页探测时为 15s）。
 
 ## 未使用 / 需注意
 

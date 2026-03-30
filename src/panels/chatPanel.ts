@@ -233,17 +233,15 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
             const text = typeof m.text === 'string' ? m.text : undefined;
             const gatewaySessionKey = typeof m.gatewaySessionKey === 'string' ? m.gatewaySessionKey : undefined;
             if (!this.openClawService.getConnectionStatus()) {
-                this.post({
-                    type: 'error',
-                    message: 'Not connected to OpenClaw. Please connect first.'
-                });
+                const msg = 'Not connected to OpenClaw. Please connect first.';
+                this.post({ type: 'error', message: msg });
+                void vscode.window.showErrorMessage(`OpenClaw: ${msg}`);
                 return;
             }
             if (!gatewaySessionKey || typeof gatewaySessionKey !== 'string') {
-                this.post({
-                    type: 'error',
-                    message: '未选择 Gateway 会话，请先在「会话」中选中一项或新建会话。'
-                });
+                const msg = '未选择 Gateway 会话，请先在「会话」中选中一项或新建会话。';
+                this.post({ type: 'error', message: msg });
+                void vscode.window.showErrorMessage(`OpenClaw: ${msg}`);
                 return;
             }
 
@@ -311,10 +309,12 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
                 this.post({ type: 'chatStreamStopped' });
                 return;
             }
-            this.post({
-                type: 'error',
-                message: errMsg || 'Unknown error'
-            });
+            const finalMsg = (errMsg || 'Unknown error').trim();
+            this.post({ type: 'error', message: finalMsg });
+            /** Webview 内 ElMessage 在侧栏里常被挡住或不可见，主进程通知保证能看见 */
+            const shown =
+                finalMsg.length > 800 ? `${finalMsg.slice(0, 800)}…` : finalMsg;
+            void vscode.window.showErrorMessage(`OpenClaw: ${shown}`, '知道了');
         }
     }
 

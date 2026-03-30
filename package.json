@@ -2,7 +2,7 @@
   "name": "openclaw-vscode",
   "displayName": "OpenClaw AI Assistant",
   "description": "VSCode plugin for OpenClaw AI coding assistant with Cursor-style interactions",
-  "version": "0.1.0-20260330112505",
+  "version": "0.1.0-20260330142311",
   "publisher": "openclaw",
   "engines": {
     "vscode": "^1.93.0"
@@ -245,7 +245,7 @@
           "default": 600,
           "minimum": 60,
           "maximum": 7200,
-          "description": "How long to wait for a chat reply (seconds). Timer resets when Gateway sends in-progress chat/agent events. Increase if models or tools run longer."
+          "description": "How long to wait for a chat reply (seconds). Timer resets on in-progress chat/agent frames and on Gateway tick/health/heartbeat while a reply is pending. Increase if models or tools run longer."
         },
         "openclaw.maxSelectedChars": {
           "type": "number",

@@ -59,6 +59,11 @@ export function activate(context: vscode.ExtensionContext) {
     syncOpenclawGatewayContext(openClawService.getConnectionStatus());
 
     const mainViewProvider = new OpenClawMainViewProvider(context.extensionUri, openClawService);
+    openClawService.setOnConnectionLost(() => {
+        syncOpenclawGatewayContext(false);
+        mainViewProvider.notifyGatewayDisconnected();
+        refreshOpenclawStatusBar();
+    });
     context.subscriptions.push(
         vscode.window.registerWebviewViewProvider(OpenClawMainViewProvider.viewId, mainViewProvider, {
             webviewOptions: { retainContextWhenHidden: true }

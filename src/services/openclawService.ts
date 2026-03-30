@@ -168,6 +168,10 @@ type PendingChatEntry = {
     resolve: (text: string) => void;
     reject: (err: Error) => void;
     chunks: string[];
+    /** 本条 `chat.send` 的 `params.message`；若 Gateway 将其回显进助手流，展示时剥掉此前缀 */
+    sentMessageForEchoStrip?: string;
+    /** 本条中纯用户正文（`[User]` 后、与 `sendChatRequestOverWs` 的 user 拼接一致）；用于剥掉「只回显用户一行」的助手流前缀 */
+    sentUserLineForEchoStrip?: string;
     /** 本条 chat.send 的会话，供 `chat.abort` */
     sessionKey: string;
     /** Gateway / agent 侧 runId（ack 或事件里出现后记下，abort 时更准） */
@@ -178,6 +182,8 @@ type PendingChatEntry = {
     onActivity?: (ev: ChatStreamActivity) => void;
     /** 用于 agent assistant 回退：只推更长的累计正文，避免短 chunk 覆盖 */
     lastStreamTextLen?: number;
+    /** 侧栏已展示的累计正文（已 echo-strip）；终态帧若不带正文时用于收尾，避免 Promise 以空串结束而历史里仍有全文 */
+    streamingDisplayAccumulator?: string;
     /** chat.send 首次 ack 时发一条过程，避免长时间空白 */
     seenChatAck?: boolean;
 };
@@ -199,6 +205,10 @@ export class OpenClawService {
      *（见 openclaw `server-chat.ts`：`broadcastToConnIds("session.tool", …, sessionEventSubscribers.getAll())`）。
      */
     private sessionEventsSubscribed = false;
+    /** 用户点击「断开」时为 true，避免 `close` 时再当意外断线通知 UI */
+    private expectCloseFromUser = false;
+    /** WebSocket 非预期关闭时（网络/Gateway 踢线），用于同步侧栏状态 */
+    private onConnectionLost?: () => void;
     /** 本扩展创建的会话 key（持久化），与 `isLocalFallbackSessionKey` 一并决定侧栏是否可删 */
     private extensionCreatedSessionKeys: string[] = [];
     /** sessionKey → 侧栏总结标题（VS Code globalState，同步 Gateway label） */
@@ -209,6 +219,11 @@ export class OpenClawService {
     private sessionModels = new Map<string, string>();
     /** `allocatePluginSessionKey` 新建 key：下一轮 chat.send 附带一次工作区发现块，随后清除 */
     private sessionKeysNeedingInitialWorkspaceFileList = new Set<string>();
+
+    /** 由 extension 注册：意外断线时清空侧栏连接态 */
+    setOnConnectionLost(cb: () => void): void {
+        this.onConnectionLost = cb;
+    }
 
     constructor(private configManager: ConfigManager) {
         const stored = this.configManager.getGlobalState<unknown>(EXTENSION_CREATED_SESSION_KEYS_STATE);
@@ -538,7 +553,50 @@ export class OpenClawService {
 
     private resolvePendingChatEntry(entry: PendingChatEntry, text: string): void {
         this.removePendingChatEntry(entry);
-        entry.resolve(text);
+        const stripped = this.stripGatewayEchoFromAssistantStream(text, entry);
+        const use =
+            stripped.trim().length > 0
+                ? stripped
+                : (entry.streamingDisplayAccumulator?.trim() ?? '');
+        entry.resolve(use);
+    }
+
+    /**
+     * 部分 Gateway 会把本条 `chat.send` 的正文回显进助手流，侧栏否则会像「助手气泡里全是自己发的话」。
+     * - 整段 `params.message` 前缀：剥掉。
+     * - 仅回显 `[User]` 后一行（不含 `[Context]` 前缀）：也需剥掉，否则短句会与用户输入逐字相同（见 strip 内注释）。
+     */
+    private stripGatewayEchoFromAssistantStream(raw: string, entry: PendingChatEntry): string {
+        const sent = entry.sentMessageForEchoStrip;
+        const userLine = entry.sentUserLineForEchoStrip;
+        const norm = (s: string) => s.replace(/\r\n/g, '\n');
+        const a = norm(raw);
+        if (sent != null && sent.length > 0) {
+            const b = norm(sent);
+            if (b.startsWith(a)) {
+                return '';
+            }
+            if (a.startsWith(b)) {
+                return a.slice(b.length).replace(/^\s+/, '');
+            }
+        }
+        if (
+            userLine &&
+            userLine.trim().length > 0 &&
+            sent != null &&
+            sent.includes('[User]\n') &&
+            a.trim() === norm(userLine).trim()
+        ) {
+            return '';
+        }
+        return raw;
+    }
+
+    private emitAssistantStreamDelta(entry: PendingChatEntry, raw: string): void {
+        if (!entry.onDelta) return;
+        const shown = this.stripGatewayEchoFromAssistantStream(raw, entry);
+        entry.streamingDisplayAccumulator = shown;
+        entry.onDelta(shown);
     }
 
     private rejectPendingChatEntry(entry: PendingChatEntry, err: Error): void {
@@ -969,7 +1027,7 @@ export class OpenClawService {
                                     }
                                     return;
                                 }
-                                this.resolvePendingChatEntry(pending, '');
+                                // 无 runId 且无正文的 ok：不要空串收尾，继续等 chat/agent 终态或流式（否则侧栏空白而 history 有全文）
                                 return;
                             }
                         }
@@ -995,7 +1053,7 @@ export class OpenClawService {
                                     pending.lastStreamTextLen ?? 0,
                                     text.length
                                 );
-                                pending.onDelta(text);
+                                this.emitAssistantStreamDelta(pending, text);
                             }
                         }
                     }
@@ -1023,7 +1081,7 @@ export class OpenClawService {
                                 const prev = pending.lastStreamTextLen ?? 0;
                                 if (rawText.length >= prev) {
                                     pending.lastStreamTextLen = rawText.length;
-                                    pending.onDelta(rawText);
+                                    this.emitAssistantStreamDelta(pending, rawText);
                                 }
                             }
                         }
@@ -1078,26 +1136,11 @@ export class OpenClawService {
                             return;
                         }
                     }
-                    // session.message: some gateways send reply as this event (assistant turn)
+                    // session.message：仅续期超时，不在这里 resolve。部分 Gateway 先推送片段或空壳，再以 chat/agent final
+                    // 写全文；若此处提前 resolve，侧栏会以短/空正文结束轮次，而 chat.history 仍为完整 transcript。
                     if (msg.type === 'event' && msg.event === 'session.message' && msg.payload && this.pendingChat.size >= 1) {
                         const p = msg.payload as Record<string, unknown>;
                         this.findPendingForChatPayload(p)?.bumpChatTimeout?.();
-                        const role = typeof p.role === 'string' ? p.role.toLowerCase() : '';
-                        if (!role || role === 'assistant' || role === 'agent') {
-                            let pending: PendingChatEntry | undefined;
-                            const rid = p.runId ?? p.id;
-                            if (typeof rid === 'string') pending = this.pendingChat.get(rid);
-                            if (!pending && this.pendingChat.size === 1) {
-                                pending = this.pendingChat.entries().next().value?.[1];
-                            }
-                            if (pending) {
-                                const text = this.extractChatMessageText(p.message ?? p);
-                                if (text.length > 0) {
-                                    this.resolvePendingChatEntry(pending, text);
-                                    return;
-                                }
-                            }
-                        }
                     }
                     if (msg.type === 'event' && msg.event === 'chat' && msg.payload?.state === 'error') {
                         const ep = msg.payload as Record<string, unknown>;
@@ -1111,8 +1154,22 @@ export class OpenClawService {
                             return;
                         }
                     }
-                    // Gateway broadcasts (health, tick, …) are not legacy frames — skip noisy handler
+                    // Gateway 每 ~30s 广播 tick / health（见 openclaw server-maintenance）。长时间无 chat/agent 帧时
+                    // 仍表示连接与任务存活，应重置本地 chat 空闲超时，否则会误杀「模型仍在思考」的轮次。
                     if (msg.type === 'event') {
+                        const ev = typeof msg.event === 'string' ? msg.event : '';
+                        if (
+                            (ev === 'tick' || ev === 'health' || ev === 'heartbeat') &&
+                            this.pendingChat.size > 0
+                        ) {
+                            const seen = new Set<PendingChatEntry>();
+                            for (const p of this.pendingChat.values()) {
+                                if (!seen.has(p)) {
+                                    seen.add(p);
+                                    p.bumpChatTimeout?.();
+                                }
+                            }
+                        }
                         return;
                     }
                     this.handleWebSocketMessage(raw);
@@ -1130,6 +1187,14 @@ export class OpenClawService {
                 if (!ephemeral) {
                     this.isConnected = false;
                     this.ws = null;
+                    if (resolved) {
+                        if (!this.expectCloseFromUser) {
+                            this.sessionEventsSubscribed = false;
+                            this.rejectAllPendingWorkloads('与 OpenClaw Gateway 的连接已断开');
+                            this.onConnectionLost?.();
+                        }
+                        this.expectCloseFromUser = false;
+                    }
                 }
                 if (!resolved) {
                     doReject(new Error('WebSocket closed before hello-ok'));
@@ -1174,25 +1239,32 @@ export class OpenClawService {
         };
     }
 
-    async disconnect(): Promise<void> {
-        this.sendGatewaySessionUnsubscribeFireAndForget();
+    private rejectAllPendingWorkloads(reason: string): void {
         for (const [, entry] of this.pendingRpc) {
             clearTimeout(entry.timeoutId);
-            entry.reject(new Error('Disconnected'));
+            entry.reject(new Error(reason));
         }
         this.pendingRpc.clear();
         const seenChat = new Set<PendingChatEntry>();
         for (const [, p] of this.pendingChat) {
             if (!seenChat.has(p)) {
                 seenChat.add(p);
-                p.reject(new Error('Disconnected'));
+                p.reject(new Error(reason));
             }
         }
         this.pendingChat.clear();
+    }
+
+    async disconnect(): Promise<void> {
+        this.expectCloseFromUser = true;
+        this.sendGatewaySessionUnsubscribeFireAndForget();
+        this.rejectAllPendingWorkloads('Disconnected');
         if (this.ws) {
             this.ws.close();
             this.ws = null;
             this.isConnected = false;
+        } else {
+            this.expectCloseFromUser = false;
         }
     }
 
@@ -1774,6 +1846,13 @@ export class OpenClawService {
                     chatTimeoutId = undefined;
                 }
             };
+            const userContent = messages.filter(m => m.role === 'user').map(m => m.content).join('\n');
+            const systemParts = messages.filter(m => m.role === 'system').map(m => m.content);
+            const messageText =
+                systemParts.length > 0
+                    ? `[Context]\n${systemParts.join('\n')}\n\n[User]\n${userContent}`
+                    : userContent;
+
             const entry: PendingChatEntry = {
                 resolve: (text: string) => {
                     clearChatTimeout();
@@ -1784,6 +1863,8 @@ export class OpenClawService {
                     reject(err);
                 },
                 chunks: [],
+                sentMessageForEchoStrip: messageText,
+                sentUserLineForEchoStrip: userContent,
                 sessionKey,
                 onDelta: stream?.onDelta,
                 onActivity: stream?.onActivity
@@ -1805,10 +1886,6 @@ export class OpenClawService {
             entry.bumpChatTimeout = armChatTimeout;
             armChatTimeout();
             this.pendingChat.set(reqId, entry);
-
-            const userContent = messages.filter(m => m.role === 'user').map(m => m.content).join('\n');
-            const systemParts = messages.filter(m => m.role === 'system').map(m => m.content);
-            const messageText = systemParts.length > 0 ? `[Context]\n${systemParts.join('\n')}\n\n[User]\n${userContent}` : userContent;
 
             const params: Record<string, unknown> = {
                 sessionKey,
