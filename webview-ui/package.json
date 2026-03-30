@@ -10,15 +10,18 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "vue": "^3.4.0",
-    "vue-router": "^4.2.5",
-    "pinia": "^2.1.7",
-    "element-plus": "^2.4.4",
     "@element-plus/icons-vue": "^2.3.1",
+    "@types/prismjs": "^1.26.3",
+    "dompurify": "^3.3.3",
+    "element-plus": "^2.4.4",
+    "marked": "^17.0.5",
+    "pinia": "^2.1.7",
     "prismjs": "^1.29.0",
-    "@types/prismjs": "^1.26.3"
+    "vue": "^3.4.0",
+    "vue-router": "^4.2.5"
   },
   "devDependencies": {
+    "@types/dompurify": "^3.0.5",
     "@vitejs/plugin-vue": "^4.5.2",
     "typescript": "^5.2.2",
     "vite": "^5.0.8",

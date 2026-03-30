@@ -110,7 +110,7 @@
                   <div
                     v-if="row.body"
                     class="stream-activity-rich"
-                    v-html="formatActivityMarkdown(row.body)"
+                    v-html="renderChatMarkdownToHtml(row.body || '', 'user')"
                   />
                 </li>
               </ol>
@@ -128,7 +128,7 @@
               <div class="assistant-reply-fold__body">
                 <div
                   class="text-content"
-                  v-html="messageHtml(message)"
+                  v-html="renderMessageHtml(message)"
                   @click="onFenceActionClick($event, message)"
                 />
               </div>
@@ -136,7 +136,7 @@
             <div
               v-else
               class="text-content"
-              v-html="messageHtml(message)"
+              v-html="renderMessageHtml(message)"
               @click="onFenceActionClick($event, message)"
             />
             <span
@@ -359,6 +359,11 @@ import type { CodeBlock, Message } from '../types'
 import ChatInput from './ChatInput.vue'
 import { ElMessage } from '../utils/el-message-dismiss'
 import { sendMessage } from '../utils/vscode'
+import {
+  renderChatMarkdownToHtml,
+  renderMessageHtml,
+  clearMessageHtmlCache
+} from '../utils/chatMarkdown'
 import Prism from 'prismjs'
 import 'prismjs/themes/prism-tomorrow.css'
 
@@ -375,6 +380,13 @@ const {
   gatewayModelsLoading,
   gatewayModelsListError
 } = storeToRefs(chatStore)
+
+watch(
+  () => currentSession.value?.gatewaySessionKey,
+  () => {
+    clearMessageHtmlCache()
+  }
+)
 
 const sessionModelId = computed(() => currentSession.value?.preferredModel ?? '')
 
@@ -529,88 +541,6 @@ function formatTime(timestamp: Date): string {
   if (minutes < 60) return `${minutes}分钟前`
   if (minutes < 1440) return `${Math.floor(minutes / 60)}小时前`
   return timestamp.toLocaleDateString()
-}
-
-function escapeHtml(s: string): string {
-  return s
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-}
-
-type MarkdownFencePiece =
-  | { kind: 'text'; text: string }
-  | { kind: 'fence'; lang: string; code: string }
-
-/** 与扩展端 parseCodeBlocksFromContent 顺序一致：按正文中的 ``` 围栏切分 */
-function parseMarkdownFences(raw: string): MarkdownFencePiece[] {
-  if (!raw) return []
-  const pieces: MarkdownFencePiece[] = []
-  let last = 0
-  const fence = /```([\w-]*)\s*\n([\s\S]*?)```/g
-  let m: RegExpExecArray | null
-  while ((m = fence.exec(raw)) !== null) {
-    const before = raw.slice(last, m.index)
-    if (before.trim()) pieces.push({ kind: 'text', text: before })
-    const lang = (m[1] || 'text').replace(/\W/g, '') || 'text'
-    pieces.push({ kind: 'fence', lang, code: m[2].replace(/\n$/, '') })
-    last = m.index + m[0].length
-  }
-  const rest = raw.slice(last)
-  if (rest.trim()) pieces.push({ kind: 'text', text: rest })
-  return pieces
-}
-
-function messageHtml(message: Message): string {
-  if (message.role === 'assistant') {
-    return formatAssistantMarkdown(message.content, message.codeBlocks)
-  }
-  return formatActivityMarkdown(message.content)
-}
-
-/**
- * 助手消息：正文内只渲染一次围栏；在块末提供「复制」（与原先独立 codeBlocks 卡片等价，避免重复占屏）。
- */
-function formatAssistantMarkdown(raw: string, codeBlocks?: CodeBlock[]): string {
-  let fenceIdx = 0
-  return parseMarkdownFences(raw)
-    .map((p) => {
-      if (p.kind === 'text') {
-        return formatActivityMarkdownSegment(p.text)
-      }
-      const code = escapeHtml(p.code)
-      const pre = `<pre class="stream-activity-pre"><code class="language-${p.lang}">${code}</code></pre>`
-      const block = codeBlocks?.[fenceIdx]
-      const idx = fenceIdx
-      fenceIdx += 1
-      if (!block) return pre
-      const label = escapeHtml((block.language || p.lang || 'text').toUpperCase())
-      const actions = `<div class="md-fence-actions" role="toolbar" aria-label="代码块操作"><span class="md-fence-lang">${label}</span><button type="button" class="md-fence-btn" data-code-action="copy" data-fence-idx="${idx}">复制</button><button type="button" class="md-fence-btn" data-code-action="insert" data-fence-idx="${idx}">插入光标</button><button type="button" class="md-fence-btn" data-code-action="replace" data-fence-idx="${idx}">替换选区</button></div>`
-      return pre + actions
-    })
-    .join('')
-}
-
-/** 过程条 / 用户消息 Markdown：围栏代码块 + 与历史类似的行内强调（先抽代码块再 escape 正文） */
-function formatActivityMarkdown(raw: string): string {
-  return parseMarkdownFences(raw)
-    .map((p) =>
-      p.kind === 'text'
-        ? formatActivityMarkdownSegment(p.text)
-        : `<pre class="stream-activity-pre"><code class="language-${p.lang}">${escapeHtml(p.code)}</code></pre>`
-    )
-    .join('')
-}
-
-function formatActivityMarkdownSegment(s: string): string {
-  let t = escapeHtml(s)
-  t = t.replace(/^### (.+)$/gm, '<strong class="activity-md-h3">$1</strong>')
-  t = t.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-  t = t.replace(/\*(.+?)\*/g, '<em>$1</em>')
-  t = t.replace(/`([^`]+)`/g, '<code>$1</code>')
-  t = t.replace(/\n/g, '<br>')
-  return t
 }
 
 function copyCode(code: string) {
@@ -1052,7 +982,7 @@ details.stream-activity[open] > .stream-activity-summary .stream-activity-chevro
 
 .text-content {
   line-height: 1.55;
-  white-space: pre-wrap;
+  white-space: normal;
   word-break: normal;
   overflow-wrap: anywhere;
   line-break: auto;
@@ -1060,6 +990,74 @@ details.stream-activity[open] > .stream-activity-summary .stream-activity-chevro
   min-width: 0;
   max-width: 100%;
   box-sizing: border-box;
+}
+
+/* GFM：与常见 Web 聊天 Markdown 展示一致 */
+.text-content :deep(h1),
+.text-content :deep(h2),
+.text-content :deep(h3),
+.text-content :deep(h4),
+.text-content :deep(h5),
+.text-content :deep(h6) {
+  margin: 0.65em 0 0.35em;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.text-content :deep(h1) {
+  font-size: 1.25em;
+}
+.text-content :deep(h2) {
+  font-size: 1.15em;
+}
+.text-content :deep(h3) {
+  font-size: 1.08em;
+}
+.text-content :deep(p) {
+  margin: 0.4em 0;
+}
+.text-content :deep(p:first-child) {
+  margin-top: 0;
+}
+.text-content :deep(ul),
+.text-content :deep(ol) {
+  margin: 0.35em 0;
+  padding-left: 1.35em;
+}
+.text-content :deep(li) {
+  margin: 0.15em 0;
+}
+.text-content :deep(blockquote) {
+  margin: 0.5em 0;
+  padding: 4px 0 4px 10px;
+  border-left: 3px solid var(--vscode-textBlockQuote-border, var(--vscode-panel-border));
+  color: var(--vscode-textBlockQuote-foreground, var(--vscode-foreground));
+  background: var(--vscode-textBlockQuote-background, transparent);
+}
+.text-content :deep(table) {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.5em 0;
+  font-size: 12px;
+}
+.text-content :deep(th),
+.text-content :deep(td) {
+  border: 1px solid var(--vscode-panel-border);
+  padding: 4px 8px;
+}
+.text-content :deep(thead th) {
+  background: var(--vscode-editor-inactiveSelectionBackground);
+}
+.text-content :deep(a) {
+  color: var(--vscode-textLink-foreground);
+}
+.text-content :deep(hr) {
+  border: none;
+  border-top: 1px solid var(--vscode-panel-border);
+  margin: 0.75em 0;
+}
+.text-content :deep(img) {
+  max-width: 100%;
+  height: auto;
 }
 
 /* 行内 code：避免整段撑出气泡；围栏内 pre code 保持不换行，由 .stream-activity-pre 横向滚动 */

@@ -2,7 +2,7 @@
   "name": "openclaw-vscode",
   "displayName": "OpenClaw AI Assistant",
   "description": "VSCode plugin for OpenClaw AI coding assistant with Cursor-style interactions",
-  "version": "0.1.0-20260330150353",
+  "version": "0.1.0-20260330153525",
   "publisher": "openclaw",
   "engines": {
     "vscode": "^1.93.0"

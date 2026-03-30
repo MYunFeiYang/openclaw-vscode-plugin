@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref, nextTick } from 'vue'
 import { Message, Session, ChatResponse, CodeBlock, type VSCodeMessage } from '../types'
 import { sendMessage, onMessage } from '../utils/vscode'
+import { notifyAssistantStreamEnded } from '../utils/chatMarkdown'
 import { ElMessage } from '../utils/el-message-dismiss'
 import { ElMessageBox } from 'element-plus'
 import {
@@ -514,12 +515,14 @@ export const useChatStore = defineStore('chat', () => {
     const idx = indexOfStreamingAssistant(s.messages)
     if (idx >= 0) {
       const cur = s.messages[idx]
+      const endedId = cur.id
       s.messages[idx] = {
         ...cur,
         content: text,
         codeBlocks: codeBlocks.length ? codeBlocks : undefined,
         streaming: false
       }
+      notifyAssistantStreamEnded(endedId)
     } else {
       s.messages.push({
         id: `asst-${Date.now()}`,
@@ -765,7 +768,9 @@ export const useChatStore = defineStore('chat', () => {
         cur.content.trim().length > 0
           ? `${cur.content}\n\n---\n\n⚠️ ${errText}`
           : `抱歉，出现了错误: ${errText}`
+      const endedId = cur.id
       s.messages[idx] = { ...cur, streaming: false, content }
+      notifyAssistantStreamEnded(endedId)
       return
     }
 
