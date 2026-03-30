@@ -256,6 +256,10 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
             const attachedFiles = this.parseAttachedFilesFromWebview(m.attachedFiles);
             const searchBlob =
                 typeof m.searchContextBlob === 'string' ? m.searchContextBlob.trim() : '';
+            /** 仅「新建会话后首轮」附带工作区根 + 文件路径样本，避免每轮 [Context] 过长 */
+            const includeWorkspaceDiscoveryInPrompt = this.openClawService.takeInitialWorkspaceFileListForSession(
+                gatewaySessionKey
+            );
             const request: ChatRequest = {
                 prompt: text ?? '',
                 gatewaySessionKey,
@@ -267,7 +271,11 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
                     selectedCode: editor?.document.getText(editor.selection) || '',
                     filePath: editor?.document.fileName || '',
                     workspaceRoot: workspaceFolder?.uri.fsPath,
-                    workspaceFiles: workspaceFolder ? await this.getWorkspaceFiles(workspaceFolder.uri.fsPath) : [],
+                    includeWorkspaceDiscoveryInPrompt,
+                    workspaceFiles:
+                        workspaceFolder && includeWorkspaceDiscoveryInPrompt
+                            ? await this.getWorkspaceFiles(workspaceFolder.uri.fsPath)
+                            : [],
                     sessionHistory: [],
                     ...(attachedFiles.length > 0 ? { attachedFiles } : {}),
                     ...(searchBlob ? { extraSystemAppend: searchBlob } : {})

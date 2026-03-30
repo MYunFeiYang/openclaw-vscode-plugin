@@ -50,6 +50,11 @@ export interface ChatRequest {
         attachedFiles?: Array<{ path: string; content: string }>;
         /** Appended to [Context] system block (e.g. workspace search snippets) */
         extraSystemAppend?: string;
+        /**
+         * 为 true 时在 system 块中附带「工作区根路径 + 文件路径样本」；
+         * 扩展在「新建会话后首轮发送」置 true，其余轮次为 false，避免每轮塞长列表。
+         */
+        includeWorkspaceDiscoveryInPrompt?: boolean;
     };
     modelParams: {
         temperature: number;
@@ -202,6 +207,8 @@ export class OpenClawService {
     private workspaceRulesCache = new Map<string, { mtime: number; text: string }>();
     /** 会话级模型选择（与侧栏 session key 对齐） */
     private sessionModels = new Map<string, string>();
+    /** `allocatePluginSessionKey` 新建 key：下一轮 chat.send 附带一次工作区发现块，随后清除 */
+    private sessionKeysNeedingInitialWorkspaceFileList = new Set<string>();
 
     constructor(private configManager: ConfigManager) {
         const stored = this.configManager.getGlobalState<unknown>(EXTENSION_CREATED_SESSION_KEYS_STATE);
@@ -1203,7 +1210,8 @@ export class OpenClawService {
         const rawSel = ctx.selectedCode || '';
         const selectedSlice = rawSel.slice(0, maxSel);
         const selTrunc = rawSel.length > maxSel;
-        const filesSample = (ctx.workspaceFiles || []).slice(0, maxList);
+        const includeDiscovery = ctx.includeWorkspaceDiscoveryInPrompt === true;
+        const filesSample = includeDiscovery ? (ctx.workspaceFiles || []).slice(0, maxList) : [];
         const rulesText = await this.loadWorkspaceRulesSnippet(ctx.workspaceRoot);
         const hasAttached = (ctx.attachedFiles?.length ?? 0) > 0;
         const extraAppend = (ctx.extraSystemAppend || '').trim();
@@ -1211,7 +1219,7 @@ export class OpenClawService {
         const needsSystem =
             Boolean(ctx.filePath) ||
             Boolean(rawSel) ||
-            Boolean(ctx.workspaceRoot) ||
+            (includeDiscovery && Boolean(ctx.workspaceRoot)) ||
             filesSample.length > 0 ||
             hasAttached ||
             rulesText.length > 0 ||
@@ -1222,14 +1230,14 @@ export class OpenClawService {
             if (rulesText) {
                 systemContent += rulesText;
             }
-            if (ctx.workspaceRoot) {
+            if (includeDiscovery && ctx.workspaceRoot) {
                 systemContent += `Context workspace root (treat "this project" as this folder): ${ctx.workspaceRoot}\n`;
             }
             if (ctx.filePath) systemContent += `Current file: ${ctx.filePath}\n`;
             if (rawSel) {
                 systemContent += `Selected code:\n\`\`\`\n${selectedSlice}${selTrunc ? '\n[...truncated]' : ''}\n\`\`\`\n`;
             }
-            if (filesSample.length) {
+            if (includeDiscovery && filesSample.length) {
                 systemContent += `Workspace files (sample under that root): ${filesSample.join(', ')}\n`;
             }
             if (ctx.attachedFiles?.length) {
@@ -1543,6 +1551,7 @@ export class OpenClawService {
         if (!this.canDeleteSessionFromSidebar(sessionKey)) {
             throw new Error('仅可删除由本扩展创建的会话（其它来源请在 Web / CLI 等端管理）。');
         }
+        this.sessionKeysNeedingInitialWorkspaceFileList.delete(String(sessionKey).trim());
         const clearPluginIfMatch = async () => {
             if (this.pluginSessionKey === sessionKey) {
                 await this.resetPluginChatSession();
@@ -1605,6 +1614,7 @@ export class OpenClawService {
                 await this.configManager.setWorkspaceState(PLUGIN_SESSION_KEY_STATE, created);
                 await this.rememberExtensionCreatedSession(created);
                 await this.registerWorkspaceSessionKey(created);
+                this.markSessionNeedsInitialWorkspaceFileList(created);
                 console.log('OpenClaw: allocatePluginSessionKey (sessions.create):', created);
                 return created;
             }
@@ -1618,6 +1628,7 @@ export class OpenClawService {
                     await this.configManager.setWorkspaceState(PLUGIN_SESSION_KEY_STATE, created);
                     await this.rememberExtensionCreatedSession(created);
                     await this.registerWorkspaceSessionKey(created);
+                    this.markSessionNeedsInitialWorkspaceFileList(created);
                     console.log('OpenClaw: allocatePluginSessionKey (sessions.create displayName):', created);
                     return created;
                 }
@@ -1643,6 +1654,7 @@ export class OpenClawService {
         await this.configManager.setWorkspaceState(PLUGIN_SESSION_KEY_STATE, fallback);
         await this.rememberExtensionCreatedSession(fallback);
         await this.registerWorkspaceSessionKey(fallback);
+        this.markSessionNeedsInitialWorkspaceFileList(fallback);
         console.warn(
             'OpenClaw: 已生成本地 sessionKey（非 main）。若 chat.send 失败，请升级含 sessions.create 的 Gateway。',
             fallback
@@ -2025,6 +2037,25 @@ export class OpenClawService {
 
     getConnectionStatus(): boolean {
         return this.isConnected;
+    }
+
+    /**
+     * 由 `allocatePluginSessionKey` 新建的会话：下一条用户消息应附带工作区根 + 文件样本；调用一次后返回 true 并清除标记。
+     */
+    takeInitialWorkspaceFileListForSession(sessionKey: string): boolean {
+        const k = String(sessionKey).trim();
+        if (!k || !this.sessionKeysNeedingInitialWorkspaceFileList.has(k)) {
+            return false;
+        }
+        this.sessionKeysNeedingInitialWorkspaceFileList.delete(k);
+        return true;
+    }
+
+    private markSessionNeedsInitialWorkspaceFileList(sessionKey: string): void {
+        const k = String(sessionKey).trim();
+        if (k) {
+            this.sessionKeysNeedingInitialWorkspaceFileList.add(k);
+        }
     }
 
     getConfig(): {
