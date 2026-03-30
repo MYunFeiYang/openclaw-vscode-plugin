@@ -78,7 +78,7 @@
               { 'message-content--streaming': message.role === 'assistant' && message.streaming }
             ]"
           >
-            <p
+            <div
               v-if="
                 message.role === 'assistant' &&
                 message.streaming &&
@@ -86,9 +86,12 @@
                 !(message.streamActivity?.length)
               "
               class="stream-wait-hint"
+              role="status"
+              aria-live="polite"
             >
-              已发送至 Gateway，等待首段输出…
-            </p>
+              <el-icon class="stream-wait-hint__icon is-loading"><Loading /></el-icon>
+              <span class="stream-wait-hint__text">已发送至 Gateway，等待首段输出…</span>
+            </div>
 
             <details
               v-if="message.streamActivity?.length"
@@ -131,9 +134,9 @@
         </div>
       </template>
 
-      <div v-if="showGlobalLoading" class="loading-message">
-        <el-icon class="is-loading"><Loading /></el-icon>
-        <span>{{ globalLoadingLabel }}</span>
+      <div v-if="showGlobalLoading" class="loading-message" role="status" aria-live="polite">
+        <el-icon class="loading-message__icon is-loading"><Loading /></el-icon>
+        <span class="loading-message__label">{{ globalLoadingLabel }}</span>
         <el-button
           size="small"
           text
@@ -817,15 +820,34 @@ function exportSession() {
 }
 
 .message-content--streaming {
-  border-color: var(--vscode-focusBorder, var(--vscode-panel-border));
-  /* 避免外层 box-shadow 每帧重绘加重「闪烁感」 */
+  border-color: var(--vscode-focusBorder, var(--vscode-textLink-foreground));
+  border-width: 1px;
 }
 
 .stream-wait-hint {
-  margin: 0 0 8px;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 0 0 10px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--vscode-panel-border);
+  border-left: 3px solid var(--vscode-progressBar-background, var(--vscode-textLink-foreground));
+  background: var(--vscode-editor-inactiveSelectionBackground);
+}
+
+.stream-wait-hint__icon {
+  font-size: 18px;
+  margin-top: 1px;
+  flex-shrink: 0;
+  color: var(--vscode-textLink-foreground);
+}
+
+.stream-wait-hint__text {
   font-size: 12px;
   line-height: 1.5;
-  color: var(--vscode-descriptionForeground);
+  font-weight: 500;
+  color: var(--vscode-foreground);
 }
 
 .stream-activity {
@@ -1124,15 +1146,32 @@ details.stream-activity[open] > .stream-activity-summary .stream-activity-chevro
 .loading-message {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
-  color: var(--vscode-descriptionForeground);
-  font-size: 11px;
+  gap: 10px;
+  margin-top: 6px;
+  padding: 10px 14px;
+  border-radius: 6px;
+  border: 1px solid var(--vscode-panel-border);
+  border-left: 3px solid var(--vscode-progressBar-background, var(--vscode-textLink-foreground));
+  background: var(--vscode-editor-inactiveSelectionBackground);
   flex-wrap: wrap;
+}
+
+.loading-message__icon {
+  font-size: 18px;
+  flex-shrink: 0;
+  color: var(--vscode-textLink-foreground);
+}
+
+.loading-message__label {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--vscode-foreground);
 }
 
 .loading-message-stop {
   margin-left: auto;
+  flex-shrink: 0;
 }
 
 /* 有待执行计划：输入框上方快捷操作（与视图标题栏「执行计划」命令等价） */

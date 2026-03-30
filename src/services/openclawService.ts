@@ -1035,13 +1035,10 @@ export class OpenClawService {
                                     this.aliasPendingChatKeys(pending, pl.runId, pl.jobId, pl.id);
                                     this.notePendingServerRunId(pending, pl.runId);
                                     pending.bumpChatTimeout?.();
-                                    if (!pending.seenChatAck && pending.onActivity) {
+                                    if (!pending.seenChatAck) {
                                         pending.seenChatAck = true;
-                                        pending.onActivity({
-                                            kind: 'chat',
-                                            line: `Gateway · ${st || '进行中'}`
-                                        });
                                     }
+                                    /** 不向侧栏「过程」推送 chat.send 占位行（如 Gateway · started），避免与加载态重复 */
                                     return;
                                 }
                                 if (this.isUserCancelledChatTerminal(st)) {
@@ -1062,13 +1059,10 @@ export class OpenClawService {
                                     this.aliasPendingChatKeys(pending, pl.runId, pl.jobId, pl.id);
                                     this.notePendingServerRunId(pending, pl.runId);
                                     pending.bumpChatTimeout?.();
-                                    if (!pending.seenChatAck && pending.onActivity) {
+                                    if (!pending.seenChatAck) {
                                         pending.seenChatAck = true;
-                                        pending.onActivity({
-                                            kind: 'chat',
-                                            line: 'Gateway 已确认，等待事件流…'
-                                        });
                                     }
+                                    /** 同上：不推送「等待事件流」占位，减少无信息过程条 */
                                     return;
                                 }
                                 // 无 runId 且无正文的 ok：不要空串收尾，继续等 chat/agent 终态或流式（否则侧栏空白而 history 有全文）
@@ -1132,7 +1126,9 @@ export class OpenClawService {
 
                         if (stream === 'lifecycle' && pending?.onActivity && data && typeof data === 'object') {
                             const phase = typeof data.phase === 'string' ? data.phase : '';
-                            if (phase) {
+                            /** 跳过 start/started 等纯占位阶段，与 Gateway 握手信息重复、信息量低 */
+                            const trivial = /^(start|started)$/i.test(phase.trim());
+                            if (phase && !trivial) {
                                 const body = this.formatLifecycleBodyMarkdown(phase, data);
                                 pending.onActivity({
                                     kind: 'lifecycle',

@@ -1,5 +1,11 @@
 <template>
-  <div class="chat-input" :class="{ 'chat-input--plan': composerMode === 'plan' }">
+  <div
+    class="chat-input"
+    :class="{
+      'chat-input--plan': composerMode === 'plan',
+      'chat-input--busy': disabled
+    }"
+  >
     <el-input
       v-model="inputText"
       type="textarea"
@@ -112,6 +118,35 @@ function clearInput() {
 .chat-input {
   padding: 2px 0 6px;
   background: transparent;
+  border-radius: 6px;
+}
+
+/** 等待回复时顶部细条 + 轻微呼吸，不带动整框闪烁 */
+.chat-input--busy {
+  position: relative;
+  padding-top: 8px;
+}
+
+.chat-input--busy::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--vscode-progressBar-background, var(--vscode-textLink-foreground));
+  animation: chat-input-busy-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes chat-input-busy-pulse {
+  0%,
+  100% {
+    opacity: 0.75;
+  }
+  50% {
+    opacity: 1;
+  }
 }
 
 .input-actions {
