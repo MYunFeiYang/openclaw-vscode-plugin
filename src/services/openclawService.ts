@@ -1,4 +1,5 @@
 import * as crypto from 'crypto';
+import * as path from 'path';
 import * as vscode from 'vscode';
 import type WebSocket from 'ws';
 import { ConfigManager } from '../utils/configManager';
@@ -21,6 +22,28 @@ export type { GatewayHistoryMessage, GatewaySessionSummary };
 
 /** Same as `WebSocket.OPEN` from `ws` — use constant so we do not `require('ws')` at extension load time. */
 const WS_OPEN = 1;
+
+/** 注入 `Project rules` 的上限；超出截断，减少单条请求的 token 占用 */
+const PROJECT_RULES_MAX_CHARS = 28_000;
+
+function normalizeUserPromptForGateway(prompt: string): string {
+    return prompt.replace(/\r\n/g, '\n').trim();
+}
+
+/** 在仍指向同一文件的前提下，用相对路径缩短 Current file 与附件头 */
+function displayPathForChatContext(filePath: string, workspaceRoot?: string): string {
+    const fp = (filePath || '').trim();
+    const wr = (workspaceRoot || '').trim();
+    if (!fp || !wr) return fp;
+    if (!path.isAbsolute(fp)) return fp;
+    try {
+        const rel = path.relative(wr, fp);
+        if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return fp;
+        return rel;
+    } catch {
+        return fp;
+    }
+}
 
 /**
  * OpenClaw `GATEWAY_CLIENT_CAPS.TOOL_EVENTS`（`src/gateway/protocol/client-info.ts`）。
@@ -382,10 +405,17 @@ export class OpenClawService {
                 const stat = await vscode.workspace.fs.stat(u);
                 const cached = this.workspaceRulesCache.get(key);
                 if (cached && cached.mtime === stat.mtime) {
-                    return cached.text ? `Project rules (${rel}):\n${cached.text}\n\n` : '';
+                    let t = cached.text;
+                    if (t && t.length > PROJECT_RULES_MAX_CHARS) {
+                        t = `${t.slice(0, PROJECT_RULES_MAX_CHARS)}\n\n[...truncated]`;
+                    }
+                    return t ? `Project rules (${rel}):\n${t}\n\n` : '';
                 }
                 const buf = await vscode.workspace.fs.readFile(u);
-                const text = Buffer.from(buf).toString('utf8').trim();
+                let text = Buffer.from(buf).toString('utf8').trim();
+                if (text.length > PROJECT_RULES_MAX_CHARS) {
+                    text = `${text.slice(0, PROJECT_RULES_MAX_CHARS)}\n\n[...truncated]`;
+                }
                 this.workspaceRulesCache.set(key, { mtime: stat.mtime, text });
                 return text ? `Project rules (${rel}):\n${text}\n\n` : '';
             } catch {
@@ -1293,6 +1323,7 @@ export class OpenClawService {
     async sendChatRequest(request: ChatRequest, stream?: ChatStreamCallbacks): Promise<ChatResponse> {
         const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [];
         const ctx = request.context;
+        const userPrompt = normalizeUserPromptForGateway(request.prompt);
         const maxSel = Math.min(
             Math.max(Number(this.configManager.get('maxSelectedChars')) || 2000, 200),
             200000
@@ -1327,7 +1358,9 @@ export class OpenClawService {
             if (includeDiscovery && ctx.workspaceRoot) {
                 systemContent += `Context workspace root (treat "this project" as this folder): ${ctx.workspaceRoot}\n`;
             }
-            if (ctx.filePath) systemContent += `Current file: ${ctx.filePath}\n`;
+            if (ctx.filePath) {
+                systemContent += `Current file: ${displayPathForChatContext(ctx.filePath, ctx.workspaceRoot)}\n`;
+            }
             if (rawSel) {
                 systemContent += `Selected code:\n\`\`\`\n${selectedSlice}${selTrunc ? '\n[...truncated]' : ''}\n\`\`\`\n`;
             }
@@ -1336,7 +1369,9 @@ export class OpenClawService {
             }
             if (ctx.attachedFiles?.length) {
                 for (const af of ctx.attachedFiles) {
-                    const p = (af.path || '(unknown)').trim() || '(unknown)';
+                    const rawP = (af.path || '(unknown)').trim() || '(unknown)';
+                    const p =
+                        rawP === '(unknown)' ? rawP : displayPathForChatContext(rawP, ctx.workspaceRoot);
                     systemContent += `\n### Attached file: ${p}\n\`\`\`\n${af.content}\n\`\`\`\n`;
                 }
             }
@@ -1359,7 +1394,7 @@ export class OpenClawService {
                         : CHAT_PLAN_MODE_DIRECTIVE
             });
         }
-        messages.push({ role: 'user', content: request.prompt });
+        messages.push({ role: 'user', content: userPrompt });
 
         // Chat 仅通过 WebSocket（当前 Gateway 不提供 HTTP 对话接口）
         if (!this.ws || !this.isConnected) {

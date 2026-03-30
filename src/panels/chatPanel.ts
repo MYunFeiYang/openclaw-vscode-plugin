@@ -404,12 +404,19 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
 
     private parseAttachedFilesFromWebview(raw: unknown): Array<{ path: string; content: string }> {
         if (!Array.isArray(raw)) return [];
+        const cfg = vscode.workspace.getConfiguration('openclaw');
+        const maxPer = Math.min(Math.max(cfg.get<number>('maxAttachedFileChars', 16000), 500), 500000);
+        const maxN = Math.min(Math.max(cfg.get<number>('maxAttachedFilesPerMessage', 5), 1), 20);
         const out: Array<{ path: string; content: string }> = [];
         for (const item of raw) {
+            if (out.length >= maxN) break;
             if (!item || typeof item !== 'object') continue;
             const o = item as Record<string, unknown>;
             const p = typeof o.path === 'string' ? o.path : '';
-            const c = typeof o.content === 'string' ? o.content : '';
+            let c = typeof o.content === 'string' ? o.content : '';
+            if (c.length > maxPer) {
+                c = `${c.slice(0, maxPer)}\n\n[...truncated by openclaw.maxAttachedFileChars]`;
+            }
             if (p || c) out.push({ path: p, content: c });
         }
         return out;
@@ -975,7 +982,7 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
         );
         const fileUris = await vscode.workspace.findFiles(pattern, '**/node_modules/**');
 
-        return fileUris.map((uri) => uri.fsPath);
+        return fileUris.map((uri) => vscode.workspace.asRelativePath(uri, false) || uri.fsPath);
     }
 
     private getHtmlForWebview(webview: vscode.Webview): string {
