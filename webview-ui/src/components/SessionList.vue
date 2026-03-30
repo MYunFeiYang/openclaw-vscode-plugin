@@ -1,19 +1,71 @@
 <template>
   <div class="session-list">
     <div class="session-list-header">
-      <span>会话</span>
-      <el-button
-        size="small"
-        type="primary"
-        text
-        @click="
-          chatStore.createNewSession();
-          chatStore.setActiveMainTab('chat');
-        "
-      >
-        <el-icon><Plus /></el-icon>
-        新建
-      </el-button>
+      <span class="session-list-title">会话</span>
+      <div class="session-list-header-actions">
+        <el-tooltip
+          placement="bottom"
+          :show-after="280"
+          :max-width="280"
+        >
+          <template #content>
+            <div style="margin: 0; font-size: 12px; line-height: 1.45; max-width: 268px">
+              下次点击<strong>新建</strong>时用此智能体调用 <code>sessions.create</code>。已打开会话的绑定请在 Gateway / 其它端管理。
+            </div>
+          </template>
+          <el-select
+            :model-value="nextNewSessionAgentId"
+            class="session-new-agent-select"
+            size="small"
+            filterable
+            clearable
+            placeholder="默认"
+            @update:model-value="onNextAgentChange"
+          >
+            <el-option
+              v-for="a in gatewayAgents"
+              :key="a.id"
+              :label="formatGatewayAgentOptionLabel(a)"
+              :value="a.id"
+            />
+          </el-select>
+        </el-tooltip>
+        <el-tooltip
+          placement="bottom"
+          :show-after="200"
+          :content="
+            gatewayAgentsLoading ? '正在拉取 agents.list…' : '重新从 Gateway 拉取 Agent 列表'
+          "
+        >
+          <el-button
+            class="session-list-agent-refresh"
+            size="small"
+            text
+            :loading="gatewayAgentsLoading"
+            :disabled="gatewayAgentsLoading"
+            @click="chatStore.refreshGatewayAgents()"
+          >
+            <el-icon><Refresh /></el-icon>
+          </el-button>
+        </el-tooltip>
+        <el-tooltip
+          v-if="gatewayAgentsListError"
+          placement="bottom"
+          :content="gatewayAgentsListError"
+        >
+          <span class="session-agent-err-dot" aria-label="Agent 列表不可用">!</span>
+        </el-tooltip>
+        <el-button
+          size="small"
+          type="primary"
+          text
+          title="使用上方所选智能体创建新会话（sessions.create）"
+          @click="chatStore.createNewSessionAndOpenChat()"
+        >
+          <el-icon><Plus /></el-icon>
+          新建
+        </el-button>
+      </div>
     </div>
     <el-scrollbar class="session-items">
       <p v-if="chatStore.sessions.length === 0" class="session-empty-hint">
@@ -45,12 +97,23 @@
 </template>
 
 <script setup lang="ts">
-import { Delete } from '@element-plus/icons-vue'
+import { Delete, Plus, Refresh } from '@element-plus/icons-vue'
 import { storeToRefs } from 'pinia'
 import { useChatStore } from '../stores/chat'
+import { coerceElSelectString, formatGatewayAgentOptionLabel } from '../utils/sessionDisplay'
 
 const chatStore = useChatStore()
-const { currentSession } = storeToRefs(chatStore)
+const {
+  currentSession,
+  gatewayAgents,
+  gatewayAgentsLoading,
+  gatewayAgentsListError,
+  nextNewSessionAgentId
+} = storeToRefs(chatStore)
+
+function onNextAgentChange(v: string | number | boolean | undefined | null) {
+  chatStore.setNextNewSessionAgent(coerceElSelectString(v))
+}
 </script>
 
 <style scoped>
@@ -65,6 +128,7 @@ const { currentSession } = storeToRefs(chatStore)
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 8px;
   flex-shrink: 0;
   padding: var(--oc-pad-y, 10px) var(--oc-pad-x, 12px);
   border-bottom: var(--oc-border, 1px solid var(--vscode-panel-border));
@@ -77,6 +141,37 @@ const { currentSession } = storeToRefs(chatStore)
   font-weight: 700;
   letter-spacing: 0.03em;
   text-transform: uppercase;
+}
+.session-list-title {
+  flex-shrink: 0;
+}
+.session-list-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+  justify-content: flex-end;
+}
+.session-new-agent-select {
+  max-width: min(160px, 42vw);
+  min-width: 72px;
+}
+.session-list-agent-refresh {
+  flex-shrink: 0;
+  padding: 4px;
+}
+.session-agent-err-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--vscode-errorForeground, #f14c4c);
+  background: color-mix(in srgb, var(--vscode-errorForeground, #f14c4c) 18%, transparent);
 }
 .session-items {
   flex: 1;

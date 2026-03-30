@@ -89,6 +89,12 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
                     case 'fetchGatewayAgents':
                         await this.pushGatewayAgentsToWebview();
                         break;
+                    case 'fetchNextSessionAgent':
+                        this.postNextSessionAgentToWebview();
+                        break;
+                    case 'setNextSessionAgent':
+                        await this.handleSetNextSessionAgent(message as Record<string, unknown>);
+                        break;
                     case 'setChatPlanMode':
                         await this.handleSetChatPlanMode(
                             (message as { value?: unknown }).value === true
@@ -661,6 +667,19 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
         this.postSessionAgentForKey(key);
     }
 
+    private async handleSetNextSessionAgent(m: Record<string, unknown>): Promise<void> {
+        const agentId = typeof m.agentId === 'string' ? m.agentId : '';
+        await this.openClawService.setNextNewSessionAgent(agentId);
+        this.postNextSessionAgentToWebview();
+    }
+
+    private postNextSessionAgentToWebview(): void {
+        this.post({
+            type: 'nextSessionAgent',
+            agentId: this.openClawService.getNextNewSessionAgent()
+        });
+    }
+
     private postSessionModelForKey(gatewaySessionKey: string): void {
         this.post({
             type: 'sessionModel',
@@ -907,10 +926,9 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
             const label =
                 m && typeof m.label === 'string' && m.label.length > 0 ? m.label : 'OpenClaw VS Code';
             const agentRaw = m && typeof m.agentId === 'string' ? m.agentId.trim() : '';
-            const key = await this.openClawService.createSessionOnGateway(
-                label,
-                agentRaw || undefined
-            );
+            const agentResolved =
+                agentRaw || this.openClawService.getNextNewSessionAgent().trim() || undefined;
+            const key = await this.openClawService.createSessionOnGateway(label, agentResolved);
             await this.pushGatewaySessionsAfterNewKey(key);
         } catch (e) {
             this.post({
@@ -987,7 +1005,7 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
         });
     }
 
-    /** `agents.list` → Webview（聊天条 Agent 下拉）。 */
+    /** `agents.list` → Webview（会话列表「新建」智能体下拉）。 */
     private async pushGatewayAgentsToWebview(): Promise<void> {
         const r = await this.openClawService.listGatewayAgents();
         this.post({
@@ -1000,6 +1018,7 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
             defaultAgentId: r.defaultId,
             ...(r.error ? { agentsListError: r.error } : {})
         });
+        this.postNextSessionAgentToWebview();
     }
 
     /** Awaitable refresh (e.g. command palette「新建会话」). */

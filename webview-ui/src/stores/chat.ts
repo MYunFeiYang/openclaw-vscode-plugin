@@ -51,11 +51,13 @@ export const useChatStore = defineStore('chat', () => {
   const gatewayModels = ref<Array<{ id: string; name: string; provider: string }>>([])
   const gatewayModelsListError = ref<string | null>(null)
   const gatewayModelsLoading = ref(false)
-  /** Gateway agents.list（聊天条 Agent 下拉） */
+  /** Gateway agents.list（会话列表「新建」旁智能体下拉） */
   const gatewayAgents = ref<Array<{ id: string; name: string; workspace?: string }>>([])
   const gatewayAgentsDefaultId = ref('')
   const gatewayAgentsListError = ref<string | null>(null)
   const gatewayAgentsLoading = ref(false)
+  /** 扩展 globalState：下次点「新建」时 `sessions.create` 的 agentId（与当前聊天会话无关） */
+  const nextNewSessionAgentId = ref('')
   /** 停止生成后回填输入框；由 ChatInput 消费后清空 */
   const pendingInputRestore = ref<string | null>(null)
   /** 本条发送是否会在流式结束后弹出计划预览 */
@@ -313,6 +315,11 @@ export const useChatStore = defineStore('chat', () => {
           }
           break
         }
+        case 'nextSessionAgent': {
+          const raw = typeof message.agentId === 'string' ? message.agentId : ''
+          nextNewSessionAgentId.value = raw.trim()
+          break
+        }
         case 'extensionToast': {
           const text =
             typeof message.message === 'string' && message.message.trim()
@@ -503,6 +510,7 @@ export const useChatStore = defineStore('chat', () => {
     sendMessage('fetchGatewayModels')
     gatewayAgentsLoading.value = true
     sendMessage('fetchGatewayAgents')
+    sendMessage('fetchNextSessionAgent')
   }
 
   function refreshGatewayModels() {
@@ -526,13 +534,11 @@ export const useChatStore = defineStore('chat', () => {
     sendMessage('setSessionModel', { gatewaySessionKey: s.gatewaySessionKey, chatModel: m })
   }
 
-  function setCurrentSessionAgent(agentId: string) {
-    const s = currentSession.value
-    if (!s) return
+  /** 侧栏「新建」旁智能体：写入扩展 globalState，下次 `sessions.create` 使用 */
+  function setNextNewSessionAgent(agentId: string) {
     const a = typeof agentId === 'string' ? agentId.trim() : ''
-    if (a) s.preferredAgentId = a
-    else delete s.preferredAgentId
-    sendMessage('setSessionAgent', { gatewaySessionKey: s.gatewaySessionKey, agentId: a })
+    nextNewSessionAgentId.value = a
+    sendMessage('setNextSessionAgent', { agentId: a })
   }
 
   function setPlanMode(on: boolean) {
@@ -541,14 +547,18 @@ export const useChatStore = defineStore('chat', () => {
     sendMessage('setChatPlanMode', { value: v })
   }
 
-  /** 新建 Gateway 会话（列表由扩展 sync 刷新）；若侧栏选了 Agent 则 `sessions.create` 传入 `agentId` */
-  async function createNewSession() {
-    const s = currentSession.value
-    const agentId = s?.preferredAgentId?.trim()
+  /** 新建 Gateway 会话：用「新建」旁所选智能体调用 `sessions.create` */
+  function createNewSession() {
+    const agentId = nextNewSessionAgentId.value.trim()
     sendMessage('createGatewaySession', {
       label: 'OpenClaw VS Code',
       ...(agentId ? { agentId } : {})
     })
+  }
+
+  function createNewSessionAndOpenChat() {
+    createNewSession()
+    setActiveMainTab('chat')
   }
 
   /** 替换整条 streaming 助手消息，避免 Pinia/Vue 深嵌套赋值不刷新 */
@@ -940,12 +950,13 @@ export const useChatStore = defineStore('chat', () => {
     gatewayAgentsDefaultId,
     gatewayAgentsListError,
     gatewayAgentsLoading,
+    nextNewSessionAgentId,
     pendingInputRestore,
     clearPendingInputRestore,
     refreshGatewayModels,
     refreshGatewayAgents,
     setCurrentSessionModel,
-    setCurrentSessionAgent,
+    setNextNewSessionAgent,
     setActiveMainTab,
     setPlanMode,
     dismissPlanInEditor,
@@ -953,6 +964,7 @@ export const useChatStore = defineStore('chat', () => {
     revealPlanInEditor,
     init,
     createNewSession,
+    createNewSessionAndOpenChat,
     sendMessageToOpenClaw,
     deleteSession,
     switchSession,

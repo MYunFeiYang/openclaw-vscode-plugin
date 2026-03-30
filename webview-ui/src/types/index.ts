@@ -125,6 +125,6 @@ export interface VSCodeMessage {
   agents?: Array<{ id: string; name: string; workspace?: string }>
   defaultAgentId?: string
   agentsListError?: string
-  /** sessionAgent */
+  /** sessionAgent / nextSessionAgent（新建会话旁智能体） */
   agentId?: string
 }

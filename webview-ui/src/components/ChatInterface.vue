@@ -270,64 +270,20 @@
           </div>
 
           <template v-if="currentSession">
-            <div class="composer-fields-inline" aria-label="智能体与模型">
-              <div class="composer-inline-group">
-                <span
-                  class="composer-field-label composer-field-label--inline"
-                  title="多 Agent 部署：新建会话时经 sessions.create 绑定；已存在会话由 Gateway 决定"
-                  >智能体</span
+            <div class="composer-fields-stacked" aria-label="模型">
+              <div class="composer-field-row">
+                <el-tooltip
+                  placement="top-start"
+                  :show-after="280"
+                  :max-width="260"
                 >
-                <div class="composer-field-input">
-                  <el-select
-                    :model-value="sessionAgentId"
-                    class="chat-agent-select"
-                    size="small"
-                    filterable
-                    clearable
-                    placeholder="默认"
-                    :disabled="isLoading"
-                    @update:model-value="onSessionAgentChange"
-                  >
-                    <el-option
-                      v-for="a in gatewayAgents"
-                      :key="a.id"
-                      :label="agentOptionLabel(a)"
-                      :value="a.id"
-                    />
-                  </el-select>
-                  <el-tooltip
-                    placement="top"
-                    :show-after="300"
-                    :content="
-                      gatewayAgentsLoading ? '正在拉取 agents.list…' : '重新从 Gateway 拉取 Agent 列表'
-                    "
-                  >
-                    <el-button
-                      class="composer-icon-btn"
-                      size="small"
-                      text
-                      :loading="gatewayAgentsLoading"
-                      :disabled="gatewayAgentsLoading"
-                      @click="chatStore.refreshGatewayAgents()"
-                    >
-                      <el-icon><Refresh /></el-icon>
-                    </el-button>
-                  </el-tooltip>
-                  <el-tooltip
-                    v-if="gatewayAgentsListError"
-                    placement="top"
-                    :content="gatewayAgentsListError"
-                  >
-                    <span class="chat-model-err-dot" aria-label="Agent 列表不可用">!</span>
-                  </el-tooltip>
-                </div>
-              </div>
-              <div class="composer-inline-group">
-                <span
-                  class="composer-field-label composer-field-label--inline"
-                  title="本会话使用的模型；与 Gateway sessions.patch 同步"
-                  >模型</span
-                >
+                  <template #content>
+                    <div style="margin: 0; font-size: 12px; line-height: 1.45; max-width: 240px">
+                      本会话使用的模型，与 Gateway sessions.patch 同步。
+                    </div>
+                  </template>
+                  <span class="composer-field-label composer-field-label--stacked">模型</span>
+                </el-tooltip>
                 <div class="composer-field-input">
                   <el-select
                     :model-value="sessionModelId"
@@ -429,7 +385,7 @@ import {
   renderMessageHtml,
   clearMessageHtmlCache
 } from '../utils/chatMarkdown'
-import { formatTimestampLabel } from '../utils/sessionDisplay'
+import { coerceElSelectString, formatTimestampLabel } from '../utils/sessionDisplay'
 import Prism from 'prismjs'
 import 'prismjs/themes/prism-tomorrow.css'
 
@@ -444,10 +400,7 @@ const {
   pendingInputRestore,
   gatewayModels,
   gatewayModelsLoading,
-  gatewayModelsListError,
-  gatewayAgents,
-  gatewayAgentsLoading,
-  gatewayAgentsListError
+  gatewayModelsListError
 } = storeToRefs(chatStore)
 
 watch(
@@ -459,26 +412,13 @@ watch(
 
 const sessionModelId = computed(() => currentSession.value?.preferredModel ?? '')
 
-const sessionAgentId = computed(() => currentSession.value?.preferredAgentId ?? '')
-
 function onSessionModelChange(v: string | number | boolean | undefined | null) {
-  const s = typeof v === 'string' ? v : v != null ? String(v) : ''
-  chatStore.setCurrentSessionModel(s)
-}
-
-function onSessionAgentChange(v: string | number | boolean | undefined | null) {
-  const s = typeof v === 'string' ? v : v != null ? String(v) : ''
-  chatStore.setCurrentSessionAgent(s)
+  chatStore.setCurrentSessionModel(coerceElSelectString(v))
 }
 
 function modelOptionLabel(m: { id: string; name: string; provider: string }) {
   const p = m.provider ? ` · ${m.provider}` : ''
   return `${m.name}${p}`
-}
-
-function agentOptionLabel(a: { id: string; name: string; workspace?: string }) {
-  const w = a.workspace ? ` · ${a.workspace}` : ''
-  return `${a.name} (${a.id})${w}`
 }
 const messagesContainer = ref<HTMLElement>()
 
@@ -1338,7 +1278,7 @@ details.stream-activity[open] > .stream-activity-summary .stream-activity-chevro
 }
 
 /**
- * 模式 +（有会话时）智能体/模型：合并为一块，减少纵向留白。
+ * 模式 +（有会话时）模型：合并为一块，减少纵向留白。
  * 无会话时仅显示模式行，不占卡片边框。
  */
 .composer-fields {
@@ -1372,41 +1312,19 @@ details.stream-activity[open] > .stream-activity-summary .stream-activity-chevro
   margin-bottom: 2px;
 }
 
-/** 智能体 + 模型同一行，两列等分；中间竖线分隔（窄屏叠行时去掉） */
-.composer-fields-inline {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 8px 0;
-  align-items: stretch;
+/** 模型一行：标签列宽一致，说明进悬浮层不占版面 */
+.composer-fields-stacked {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   width: 100%;
   min-width: 0;
 }
 
-.composer-inline-group + .composer-inline-group {
-  border-left: 1px solid var(--oc-composer-sep);
-  padding-left: 10px;
-  margin-left: 2px;
-}
-
-@media (max-width: 320px) {
-  .composer-fields-inline {
-    grid-template-columns: 1fr;
-    gap: 8px;
-  }
-
-  .composer-inline-group + .composer-inline-group {
-    border-left: none;
-    padding-left: 0;
-    margin-left: 0;
-    padding-top: 8px;
-    border-top: 1px solid var(--oc-composer-sep);
-  }
-}
-
-.composer-inline-group {
+.composer-field-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
 }
 
@@ -1422,10 +1340,10 @@ details.stream-activity[open] > .stream-activity-summary .stream-activity-chevro
   letter-spacing: 0.01em;
 }
 
-/** 与「模型」并排：中文约一字一宽，勿用过小 em 宽度以免「智能体」折行 */
-.composer-field-label--inline {
-  width: auto;
-  min-width: 3.25em;
+.composer-field-label--stacked {
+  width: 3em;
+  cursor: help;
+  border-bottom: 1px dotted color-mix(in srgb, var(--vscode-descriptionForeground) 35%, transparent);
 }
 
 .composer-field-input {
@@ -1436,27 +1354,9 @@ details.stream-activity[open] > .stream-activity-summary .stream-activity-chevro
   gap: 4px;
 }
 
-.chat-model-select,
-.chat-agent-select {
+.chat-model-select {
   flex: 1;
   min-width: 0;
-}
-
-.chat-agent-select :deep(.el-input__wrapper) {
-  background-color: var(--vscode-input-background) !important;
-  box-shadow: 0 0 0 1px var(--vscode-input-border, var(--vscode-panel-border)) inset !important;
-  border-radius: calc(var(--oc-composer-radius) - 2px) !important;
-  transition:
-    box-shadow 0.15s ease,
-    background-color 0.15s ease;
-}
-
-.chat-agent-select :deep(.el-input__wrapper:hover) {
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--vscode-focusBorder, var(--vscode-input-border)) 65%, var(--vscode-input-border)) inset !important;
-}
-
-.chat-agent-select :deep(.el-input__inner) {
-  color: var(--vscode-input-foreground);
 }
 
 .chat-model-select :deep(.el-input__wrapper) {
@@ -1476,14 +1376,12 @@ details.stream-activity[open] > .stream-activity-summary .stream-activity-chevro
   color: var(--vscode-input-foreground);
 }
 
-.chat-agent-select :deep(.el-input__wrapper),
 .chat-model-select :deep(.el-input__wrapper) {
   min-height: 26px;
   padding-top: 0;
   padding-bottom: 0;
 }
 
-.chat-agent-select :deep(.el-input__inner),
 .chat-model-select :deep(.el-input__inner) {
   height: 24px;
   line-height: 24px;

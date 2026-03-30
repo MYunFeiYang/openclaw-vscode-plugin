@@ -153,6 +153,8 @@ const SESSION_MODELS_MAX_KEYS = 250;
 /** gatewaySessionKey → 用户为该会话选的 Agent id（globalState；`sessions.create` 时写入 Gateway） */
 const SESSION_AGENTS_STATE = 'openclaw.sessionAgents';
 const SESSION_AGENTS_MAX_KEYS = 250;
+/** 侧栏「新建」会话时使用的 Agent id（与当前选中会话解耦；globalState） */
+const NEXT_NEW_SESSION_AGENT_STATE = 'openclaw.nextNewSessionAgent';
 
 /**
  * 随本条 user 消息注入的 system 提示：引导模型先出计划、少主动执行工具（依赖模型遵循）。
@@ -253,6 +255,8 @@ export class OpenClawService {
     private sessionModels = new Map<string, string>();
     /** 会话级 Agent 选择（新建会话时 `sessions.create` 传 `agentId`；官方 `sessions.patch` 无 agent 字段） */
     private sessionAgents = new Map<string, string>();
+    /** 会话列表「新建」时使用的智能体（与具体会话 key 无关） */
+    private nextNewSessionAgent = '';
     /** `allocatePluginSessionKey` 新建 key：下一轮 chat.send 附带一次工作区发现块，随后清除 */
     private sessionKeysNeedingInitialWorkspaceFileList = new Set<string>();
 
@@ -291,6 +295,10 @@ export class OpenClawService {
                     this.sessionAgents.set(k.trim(), v.trim());
                 }
             }
+        }
+        const nna = this.configManager.getGlobalState<string>(NEXT_NEW_SESSION_AGENT_STATE);
+        if (typeof nna === 'string' && nna.trim()) {
+            this.nextNewSessionAgent = nna.trim();
         }
         this.updateUrls();
         this.configManager.onConfigChanged(() => this.updateUrls());
@@ -1561,6 +1569,17 @@ export class OpenClawService {
             this.sessionAgents.delete(k);
         }
         await this.persistSessionAgents();
+    }
+
+    /** 侧栏会话列表「新建」时传入 `sessions.create` 的 `agentId`（与当前聊天会话无关） */
+    getNextNewSessionAgent(): string {
+        return this.nextNewSessionAgent.trim();
+    }
+
+    async setNextNewSessionAgent(agentId: string): Promise<void> {
+        const a = typeof agentId === 'string' ? agentId.trim() : '';
+        this.nextNewSessionAgent = a;
+        await this.configManager.setGlobalState(NEXT_NEW_SESSION_AGENT_STATE, a);
     }
 
     /** Gateway `sessions.patch` 的 `model`（与官方 `SessionsPatchParamsSchema` 一致）；`null` 清空会话模型。 */

@@ -261,3 +261,18 @@ export function formatSessionListTitle(row: SessionListTitleRow): string {
 
   return timePart ? `会话 · ${timePart} · …${keyTail}` : `会话 · …${keyTail}`
 }
+
+/** Gateway `agents.list` 下拉：`name (id)` + 可选 workspace */
+export function formatGatewayAgentOptionLabel(a: {
+  id: string
+  name: string
+  workspace?: string
+}): string {
+  const w = a.workspace ? ` · ${a.workspace}` : ''
+  return `${a.name} (${a.id})${w}`
+}
+
+/** Element Plus `el-select` 的 `update:model-value` → 纯 string */
+export function coerceElSelectString(v: string | number | boolean | undefined | null): string {
+  return typeof v === 'string' ? v : v != null ? String(v) : ''
+}

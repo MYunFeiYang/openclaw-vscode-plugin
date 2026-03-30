@@ -220,7 +220,12 @@ export function activate(context: vscode.ExtensionContext) {
                 );
                 return;
             }
-            const newKey = await openClawService.createSessionOnGateway('OpenClaw VS Code');
+            const agent =
+                openClawService.getNextNewSessionAgent().trim() || undefined;
+            const newKey = await openClawService.createSessionOnGateway(
+                'OpenClaw VS Code',
+                agent
+            );
             await mainViewProvider.pushGatewaySessionsAfterNewKey(newKey);
             notifyOpenClawUi(mainViewProvider, 'success', '已在 OpenClaw Gateway 创建新会话，列表已刷新。');
         } catch (e) {
