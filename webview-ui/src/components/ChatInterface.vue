@@ -69,7 +69,7 @@
             <el-avatar :size="28" :class="['msg-avatar', message.role]">
               {{ message.role === 'user' ? '我' : 'AI' }}
             </el-avatar>
-            <span class="message-time">{{ formatTime(message.timestamp) }}</span>
+            <span class="message-time">{{ formatTimestampLabel(message.timestamp) }}</span>
           </div>
 
           <div
@@ -361,6 +361,7 @@ import {
   renderMessageHtml,
   clearMessageHtmlCache
 } from '../utils/chatMarkdown'
+import { formatTimestampLabel } from '../utils/sessionDisplay'
 import Prism from 'prismjs'
 import 'prismjs/themes/prism-tomorrow.css'
 
@@ -531,17 +532,6 @@ function handleSendMessage(text: string) {
   chatStore.sendMessageToOpenClaw(t)
 }
 
-function formatTime(timestamp: Date): string {
-  const now = new Date()
-  const diff = now.getTime() - timestamp.getTime()
-  const minutes = Math.floor(diff / 60000)
-  
-  if (minutes < 1) return '刚刚'
-  if (minutes < 60) return `${minutes}分钟前`
-  if (minutes < 1440) return `${Math.floor(minutes / 60)}小时前`
-  return timestamp.toLocaleDateString()
-}
-
 function copyCode(code: string) {
   navigator.clipboard.writeText(code).then(() => {
     ElMessage.success('代码已复制到剪贴板')
@@ -577,7 +567,10 @@ function exportSession() {
   if (!currentSession.value) return
   
   const content = currentSession.value.messages
-    .map((msg: { role: string; timestamp: Date; content: string }) => `${msg.role === 'user' ? '用户' : '助手'} (${msg.timestamp.toLocaleString()}):\n${msg.content}`)
+    .map(
+      (msg: { role: string; timestamp: Date; content: string }) =>
+        `${msg.role === 'user' ? '用户' : '助手'} (${formatTimestampLabel(msg.timestamp)}):\n${msg.content}`
+    )
     .join('\n\n---\n\n')
   
   const blob = new Blob([content], { type: 'text/plain' })
@@ -797,6 +790,8 @@ function exportSession() {
 .message-time {
   font-size: 11px;
   color: var(--vscode-descriptionForeground);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .message-content {

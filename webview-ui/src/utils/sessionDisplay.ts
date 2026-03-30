@@ -3,19 +3,56 @@
  * 辅以时间；无摘要时再退回 key 尾缀等区分方式。
  */
 
-function formatShortTime(iso?: string): string {
-  if (!iso) return ''
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return ''
-  const now = new Date()
-  const sameDay =
-    d.getFullYear() === now.getFullYear() &&
-    d.getMonth() === now.getMonth() &&
-    d.getDate() === now.getDate()
+/** Gateway / 历史同步常见：ISO、Unix 毫秒/秒的纯数字字符串（直接 `new Date(s)` 会得到 Invalid Date） */
+export function parseGatewayDateInput(input: string | Date | undefined | null): Date | null {
+  if (input == null) return null
+  if (input instanceof Date) return Number.isNaN(input.getTime()) ? null : input
+  const s = String(input).trim()
+  if (!s) return null
+  if (/^\d+$/.test(s)) {
+    const n = Number(s)
+    if (!Number.isFinite(n)) return null
+    const ms = n < 1e12 ? n * 1000 : n
+    const d = new Date(ms)
+    return Number.isNaN(d.getTime()) ? null : d
+  }
+  const d = new Date(s)
+  return Number.isNaN(d.getTime()) ? null : d
+}
+
+/**
+ * 统一显示本地日期时间（24 小时制）。
+ */
+export function formatDateTimeDisplay(d: Date | null | undefined): string {
+  if (!d || Number.isNaN(d.getTime())) return ''
+  const y = d.getFullYear()
+  const mo = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
   const hh = String(d.getHours()).padStart(2, '0')
   const mm = String(d.getMinutes()).padStart(2, '0')
-  if (sameDay) return `${hh}:${mm}`
-  return `${d.getMonth() + 1}/${d.getDate()} ${hh}:${mm}`
+  return `${y}-${mo}-${day} ${hh}:${mm}`
+}
+
+/**
+ * 气泡、导出、任意 Gateway 时间字段 → `YYYY-MM-DD HH:mm`。
+ * @param fallback 无效时（会话列表标题用 `''`，气泡用 `—`）
+ */
+export function formatTimestampLabel(
+  input: Date | string | null | undefined,
+  fallback = '—'
+): string {
+  const d =
+    input instanceof Date
+      ? Number.isNaN(input.getTime())
+        ? null
+        : input
+      : parseGatewayDateInput(input)
+  if (!d) return fallback
+  return formatDateTimeDisplay(d) || fallback
+}
+
+function formatShortTime(iso?: string): string {
+  return formatTimestampLabel(iso, '')
 }
 
 const MAX_HINT = 44

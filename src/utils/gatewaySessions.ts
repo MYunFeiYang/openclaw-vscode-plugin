@@ -31,6 +31,61 @@ function pickString(o: Record<string, unknown>, ...keys: string[]): string | und
     return undefined;
 }
 
+/**
+ * Gateway 常见：ISO 字符串、Unix 秒/毫秒（number）、纯数字 string。
+ * 纯数字字符串若直接 `new Date("1710000000000")` 在 JS 中常为 Invalid Date，需先按数值解析。
+ */
+export function coerceGatewayTimeToIso(v: unknown): string | undefined {
+    if (v == null) return undefined;
+    if (typeof v === 'number' && Number.isFinite(v)) {
+        const ms = v < 1e12 ? v * 1000 : v;
+        const d = new Date(ms);
+        return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
+    }
+    if (typeof v === 'string') {
+        const t = v.trim();
+        if (!t) return undefined;
+        if (/^\d+$/.test(t)) {
+            const n = Number(t);
+            if (!Number.isFinite(n)) return undefined;
+            const ms = n < 1e12 ? n * 1000 : n;
+            const d = new Date(ms);
+            return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
+        }
+        const d = new Date(t);
+        return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
+    }
+    return undefined;
+}
+
+const HISTORY_TS_KEYS = ['timestamp', 'ts', 'createdAt', 'time'] as const;
+
+function pickHistoryTimestampIso(o: Record<string, unknown>): string {
+    for (const k of HISTORY_TS_KEYS) {
+        if (Object.prototype.hasOwnProperty.call(o, k)) {
+            const iso = coerceGatewayTimeToIso(o[k]);
+            if (iso) return iso;
+        }
+    }
+    if (typeof o.id === 'number' && Number.isFinite(o.id) && o.id > 1_000_000_000_000) {
+        const iso = coerceGatewayTimeToIso(o.id);
+        if (iso) return iso;
+    }
+    return new Date().toISOString();
+}
+
+const SESSION_TIME_KEYS = ['updatedAt', 'updated_at', 'lastActivityAt', 'ts', 'createdAt'] as const;
+
+function pickSessionUpdatedAtIso(o: Record<string, unknown>): string | undefined {
+    for (const k of SESSION_TIME_KEYS) {
+        if (Object.prototype.hasOwnProperty.call(o, k)) {
+            const iso = coerceGatewayTimeToIso(o[k]);
+            if (iso) return iso;
+        }
+    }
+    return undefined;
+}
+
 function rowKey(row: Record<string, unknown>): string | undefined {
     return pickString(row, 'key', 'sessionKey', 'id', 'sessionId');
 }
@@ -139,7 +194,7 @@ export function normalizeSessionsListPayload(payload: unknown): NormalizedSessio
             'description',
             'subtitle'
         );
-        const updatedAt = pickString(o, 'updatedAt', 'updated_at', 'lastActivityAt', 'ts');
+        const updatedAt = pickSessionUpdatedAtIso(o);
         const sessionId = pickString(o, 'sessionId', 'session_id');
         const row: GatewaySessionSummary = { key, title, updatedAt, sessionId };
         if (preview) row.preview = preview;
@@ -246,10 +301,7 @@ export function normalizeHistoryRow(m: unknown): { role: 'user' | 'assistant'; c
         return null;
     }
 
-    const ts =
-        pickString(o, 'timestamp', 'ts', 'createdAt', 'time') ||
-        (typeof o.id === 'number' ? String(o.id) : '') ||
-        new Date().toISOString();
+    const ts = pickHistoryTimestampIso(o);
 
     if (roleRaw === 'tool' || roleRaw === 'tool_result') {
         const block = formatHistoryToolBlock(o);

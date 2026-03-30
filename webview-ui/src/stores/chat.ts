@@ -8,6 +8,7 @@ import { ElMessageBox } from 'element-plus'
 import {
   extractFirstUserHintFromMessages,
   formatSessionListTitle,
+  parseGatewayDateInput,
   sanitizeHintForSessionTitle,
   truncateHint
 } from '../utils/sessionDisplay'
@@ -200,7 +201,7 @@ export const useChatStore = defineStore('chat', () => {
       id: `gw-${gatewaySessionKey}-${i}-${m.timestamp}`,
       role: m.role,
       content: m.content,
-      timestamp: new Date(m.timestamp)
+      timestamp: parseGatewayDateInput(m.timestamp) ?? new Date()
     }))
     s.historyLoaded = true
     refreshSessionDisplayTitle(s)
