@@ -43,11 +43,12 @@
       </div>
     </div>
 
-    <div
-      class="chat-messages"
-      ref="messagesContainer"
-      @scroll.passive="onMessagesScroll"
-    >
+    <div class="chat-messages-wrap">
+      <div
+        class="chat-messages"
+        ref="messagesContainer"
+        @scroll.passive="onMessagesScroll"
+      >
       <div v-if="!currentSession" class="chat-empty">
         <p class="chat-empty-title">未选择会话</p>
         <p class="chat-empty-desc">在「会话」里选一个会话或新建，再回来聊天。</p>
@@ -161,6 +162,20 @@
           停止
         </el-button>
       </div>
+      </div>
+
+      <el-button
+        v-show="showScrollToBottomBtn"
+        class="chat-scroll-bottom-btn"
+        circle
+        size="small"
+        type="primary"
+        title="滚到底部"
+        aria-label="滚到底部"
+        @click="scrollToBottomAndStick"
+      >
+        <el-icon><Bottom /></el-icon>
+      </el-button>
     </div>
 
     <div v-if="planInEditorPending" class="plan-view-launch">
@@ -455,6 +470,18 @@ function onMessagesScroll() {
   stickToBottom.value = isNearBottom(el)
 }
 
+const showScrollToBottomBtn = computed(
+  () => Boolean(currentSession.value) && !stickToBottom.value
+)
+
+function scrollToBottomAndStick() {
+  stickToBottom.value = true
+  void nextTick(() => {
+    const el = messagesContainer.value
+    if (el) el.scrollTop = el.scrollHeight
+  })
+}
+
 /**
  * 只要已有「流式占位」助手气泡，就不再显示底部「正在思考」条，
  * 避免首条过程/正文到达时整条消失导致布局上下跳（抖动）。
@@ -692,17 +719,38 @@ function exportSession() {
   vertical-align: middle;
 }
 
+.chat-messages-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  margin-top: var(--oc-gap, 8px);
+}
+
 .chat-messages {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  margin-top: var(--oc-gap, 8px);
   padding: 12px 14px;
   background: var(--oc-surface, var(--vscode-editor-background));
   border: var(--oc-border, 1px solid var(--vscode-panel-border));
   border-radius: var(--oc-radius, 8px);
   scroll-behavior: auto;
+}
+
+.chat-scroll-bottom-btn {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  z-index: 2;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+}
+
+.chat-scroll-bottom-btn:focus-visible {
+  outline: 2px solid var(--vscode-focusBorder, #007fd4);
+  outline-offset: 2px;
 }
 
 .chat-empty {
