@@ -1,9 +1,8 @@
-# Do NOT add `node_modules/**` here — vsce would omit production deps (e.g. `ws`) and the extension would fail to load from VSIX.
+# Root `node_modules`: 默认会整棵打进 VSIX；排除后仅通过下面两条把运行时依赖 `ws` 打回包里。
+# 若删掉 `!node_modules/ws` 两行，需改为把 `ws` bundle 进 `out/extension.js`，否则连接 Gateway 会崩。
 .vscode/**
 .vscode-test/**
 src/**
-**/*.ts
-!**/*.d.ts
 **/tsconfig.json
 .git/**
 .gitignore
@@ -17,3 +16,7 @@ webview-ui/vite.config.ts
 scripts/**
 .husky/**
 openclaw-plugin.code-workspace
+.openclawPlan/**
+node_modules/**
+!node_modules/ws/
+!node_modules/ws/**
