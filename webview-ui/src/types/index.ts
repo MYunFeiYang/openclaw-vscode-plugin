@@ -44,6 +44,8 @@ export interface Session {
   persistedSummary?: string
   /** 本会话在侧栏选的模型 id（globalState；空则 chat.send 不传 model） */
   preferredModel?: string
+  /** 本会话绑定的 Agent id（sessions.list / memento；新建会话时 sessions.create 传入） */
+  preferredAgentId?: string
 }
 
 export interface ChatRequest {
@@ -119,4 +121,10 @@ export interface VSCodeMessage {
   /** gatewayModelsList */
   models?: Array<{ id: string; name: string; provider: string }>
   modelsListError?: string
+  /** gatewayAgentsList */
+  agents?: Array<{ id: string; name: string; workspace?: string }>
+  defaultAgentId?: string
+  agentsListError?: string
+  /** sessionAgent */
+  agentId?: string
 }

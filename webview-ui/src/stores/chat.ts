@@ -51,6 +51,11 @@ export const useChatStore = defineStore('chat', () => {
   const gatewayModels = ref<Array<{ id: string; name: string; provider: string }>>([])
   const gatewayModelsListError = ref<string | null>(null)
   const gatewayModelsLoading = ref(false)
+  /** Gateway agents.list（聊天条 Agent 下拉） */
+  const gatewayAgents = ref<Array<{ id: string; name: string; workspace?: string }>>([])
+  const gatewayAgentsDefaultId = ref('')
+  const gatewayAgentsListError = ref<string | null>(null)
+  const gatewayAgentsLoading = ref(false)
   /** 停止生成后回填输入框；由 ChatInput 消费后清空 */
   const pendingInputRestore = ref<string | null>(null)
   /** 本条发送是否会在流式结束后弹出计划预览 */
@@ -106,10 +111,12 @@ export const useChatStore = defineStore('chat', () => {
     persistedSummary?: string
     /** 扩展合并 Gateway list + memento；空串表示无模型 */
     model?: string
+    agent?: string
   }): Session {
     const updatedAt = row.updatedAt ? new Date(row.updatedAt) : new Date()
     const modelTrim =
       typeof row.model === 'string' ? row.model.trim() : ''
+    const agentTrim = typeof row.agent === 'string' ? row.agent.trim() : ''
     const sess: Session = {
       id: row.key,
       gatewaySessionKey: row.key,
@@ -122,7 +129,8 @@ export const useChatStore = defineStore('chat', () => {
       updatedAt,
       historyLoaded: false,
       canDelete: row.canDelete === true,
-      ...(modelTrim ? { preferredModel: modelTrim } : {})
+      ...(modelTrim ? { preferredModel: modelTrim } : {}),
+      ...(agentTrim ? { preferredAgentId: agentTrim } : {})
     }
     sess.title = formatSessionListTitle({
       key: row.key,
@@ -143,6 +151,7 @@ export const useChatStore = defineStore('chat', () => {
       preview?: string
       persistedSummary?: string
       model?: string
+      agent?: string
     }>,
     preferKey?: string | null
   ) {
@@ -156,7 +165,8 @@ export const useChatStore = defineStore('chat', () => {
           title: '新会话',
           updatedAt: new Date().toISOString(),
           canDelete: false,
-          model: ''
+          model: '',
+          agent: ''
         },
         ...rowsIn
       ]
@@ -247,6 +257,26 @@ export const useChatStore = defineStore('chat', () => {
           }
           break
         }
+        case 'gatewayAgentsList': {
+          gatewayAgentsLoading.value = false
+          gatewayAgents.value = Array.isArray(message.agents)
+            ? (message.agents as Array<{ id: string; name: string; workspace?: string }>).filter(
+                (x) => x && typeof x.id === 'string'
+              )
+            : []
+          gatewayAgentsDefaultId.value =
+            typeof message.defaultAgentId === 'string' ? message.defaultAgentId.trim() : ''
+          if (
+            Object.prototype.hasOwnProperty.call(message, 'agentsListError') &&
+            typeof message.agentsListError === 'string' &&
+            message.agentsListError.trim()
+          ) {
+            gatewayAgentsListError.value = message.agentsListError.trim()
+          } else {
+            gatewayAgentsListError.value = null
+          }
+          break
+        }
         case 'sessionModel': {
           const key =
             typeof message.gatewaySessionKey === 'string' ? message.gatewaySessionKey.trim() : ''
@@ -262,6 +292,24 @@ export const useChatStore = defineStore('chat', () => {
             const cur = currentSession.value
             if (val) cur.preferredModel = val
             else delete cur.preferredModel
+          }
+          break
+        }
+        case 'sessionAgent': {
+          const key =
+            typeof message.gatewaySessionKey === 'string' ? message.gatewaySessionKey.trim() : ''
+          const raw = typeof message.agentId === 'string' ? message.agentId : ''
+          const val = raw.trim()
+          if (!key) break
+          for (const s of sessions.value) {
+            if (s.gatewaySessionKey !== key) continue
+            if (val) s.preferredAgentId = val
+            else delete s.preferredAgentId
+          }
+          if (currentSession.value?.gatewaySessionKey === key) {
+            const cur = currentSession.value
+            if (val) cur.preferredAgentId = val
+            else delete cur.preferredAgentId
           }
           break
         }
@@ -389,6 +437,10 @@ export const useChatStore = defineStore('chat', () => {
           gatewayModels.value = []
           gatewayModelsListError.value = null
           gatewayModelsLoading.value = false
+          gatewayAgents.value = []
+          gatewayAgentsDefaultId.value = ''
+          gatewayAgentsListError.value = null
+          gatewayAgentsLoading.value = false
           ElMessage.info('已断开 OpenClaw，会话列表已清空（Gateway 上数据仍在）。')
           break
         }
@@ -449,12 +501,20 @@ export const useChatStore = defineStore('chat', () => {
     sendMessage('getConfig')
     gatewayModelsLoading.value = true
     sendMessage('fetchGatewayModels')
+    gatewayAgentsLoading.value = true
+    sendMessage('fetchGatewayAgents')
   }
 
   function refreshGatewayModels() {
     gatewayModelsLoading.value = true
     gatewayModelsListError.value = null
     sendMessage('fetchGatewayModels')
+  }
+
+  function refreshGatewayAgents() {
+    gatewayAgentsLoading.value = true
+    gatewayAgentsListError.value = null
+    sendMessage('fetchGatewayAgents')
   }
 
   function setCurrentSessionModel(modelId: string) {
@@ -466,15 +526,29 @@ export const useChatStore = defineStore('chat', () => {
     sendMessage('setSessionModel', { gatewaySessionKey: s.gatewaySessionKey, chatModel: m })
   }
 
+  function setCurrentSessionAgent(agentId: string) {
+    const s = currentSession.value
+    if (!s) return
+    const a = typeof agentId === 'string' ? agentId.trim() : ''
+    if (a) s.preferredAgentId = a
+    else delete s.preferredAgentId
+    sendMessage('setSessionAgent', { gatewaySessionKey: s.gatewaySessionKey, agentId: a })
+  }
+
   function setPlanMode(on: boolean) {
     const v = Boolean(on)
     planMode.value = v
     sendMessage('setChatPlanMode', { value: v })
   }
 
-  /** 新建 Gateway 会话（列表由扩展 sync 刷新） */
+  /** 新建 Gateway 会话（列表由扩展 sync 刷新）；若侧栏选了 Agent 则 `sessions.create` 传入 `agentId` */
   async function createNewSession() {
-    sendMessage('createGatewaySession', { label: 'OpenClaw VS Code' })
+    const s = currentSession.value
+    const agentId = s?.preferredAgentId?.trim()
+    sendMessage('createGatewaySession', {
+      label: 'OpenClaw VS Code',
+      ...(agentId ? { agentId } : {})
+    })
   }
 
   /** 替换整条 streaming 助手消息，避免 Pinia/Vue 深嵌套赋值不刷新 */
@@ -862,10 +936,16 @@ export const useChatStore = defineStore('chat', () => {
     gatewayModels,
     gatewayModelsListError,
     gatewayModelsLoading,
+    gatewayAgents,
+    gatewayAgentsDefaultId,
+    gatewayAgentsListError,
+    gatewayAgentsLoading,
     pendingInputRestore,
     clearPendingInputRestore,
     refreshGatewayModels,
+    refreshGatewayAgents,
     setCurrentSessionModel,
+    setCurrentSessionAgent,
     setActiveMainTab,
     setPlanMode,
     dismissPlanInEditor,

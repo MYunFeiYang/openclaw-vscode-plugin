@@ -116,7 +116,7 @@ function clearInput() {
 
 <style scoped>
 .chat-input {
-  padding: 2px 0 6px;
+  padding: 0 0 4px;
   background: transparent;
   border-radius: 6px;
 }
@@ -124,7 +124,7 @@ function clearInput() {
 /** 等待回复时顶部细条 + 轻微呼吸，不带动整框闪烁 */
 .chat-input--busy {
   position: relative;
-  padding-top: 8px;
+  padding-top: 6px;
 }
 
 .chat-input--busy::before {
@@ -154,7 +154,7 @@ function clearInput() {
   justify-content: space-between;
   align-items: center;
   gap: 8px;
-  margin-top: 6px;
+  margin-top: 4px;
 }
 
 .input-actions-right {
@@ -168,9 +168,9 @@ function clearInput() {
   color: var(--vscode-input-foreground);
   border-color: var(--vscode-input-border);
   font-size: 13px;
-  line-height: 1.5;
-  min-height: 40px !important;
-  padding: 8px 10px;
+  line-height: 1.45;
+  min-height: 36px !important;
+  padding: 6px 8px;
   border-radius: 6px;
 }
 

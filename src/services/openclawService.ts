@@ -105,6 +105,14 @@ export interface GatewayModelChoice {
     provider: string;
 }
 
+/** OpenClaw Gateway `agents.list` 返回项（见官方 `AgentSummarySchema`） */
+export interface GatewayAgentChoice {
+    id: string;
+    name: string;
+    /** 工作区路径（若有） */
+    workspace?: string;
+}
+
 export interface AutocompleteRequest {
     currentCode: string;
     cursorPosition: number;
@@ -142,6 +150,9 @@ const CHAT_PLAN_MODE_STATE = 'openclaw.chatPlanMode';
 /** gatewaySessionKey → 用户在该会话选的模型 id（globalState） */
 const SESSION_MODELS_STATE = 'openclaw.sessionModels';
 const SESSION_MODELS_MAX_KEYS = 250;
+/** gatewaySessionKey → 用户为该会话选的 Agent id（globalState；`sessions.create` 时写入 Gateway） */
+const SESSION_AGENTS_STATE = 'openclaw.sessionAgents';
+const SESSION_AGENTS_MAX_KEYS = 250;
 
 /**
  * 随本条 user 消息注入的 system 提示：引导模型先出计划、少主动执行工具（依赖模型遵循）。
@@ -240,6 +251,8 @@ export class OpenClawService {
     private workspaceRulesCache = new Map<string, { mtime: number; text: string }>();
     /** 会话级模型选择（与侧栏 session key 对齐） */
     private sessionModels = new Map<string, string>();
+    /** 会话级 Agent 选择（新建会话时 `sessions.create` 传 `agentId`；官方 `sessions.patch` 无 agent 字段） */
+    private sessionAgents = new Map<string, string>();
     /** `allocatePluginSessionKey` 新建 key：下一轮 chat.send 附带一次工作区发现块，随后清除 */
     private sessionKeysNeedingInitialWorkspaceFileList = new Set<string>();
 
@@ -268,6 +281,14 @@ export class OpenClawService {
             for (const [k, v] of Object.entries(smRaw as Record<string, unknown>)) {
                 if (typeof v === 'string' && v.trim().length > 0) {
                     this.sessionModels.set(k.trim(), v.trim());
+                }
+            }
+        }
+        const saRaw = this.configManager.getGlobalState<unknown>(SESSION_AGENTS_STATE);
+        if (saRaw && typeof saRaw === 'object' && !Array.isArray(saRaw)) {
+            for (const [k, v] of Object.entries(saRaw as Record<string, unknown>)) {
+                if (typeof v === 'string' && v.trim().length > 0) {
+                    this.sessionAgents.set(k.trim(), v.trim());
                 }
             }
         }
@@ -520,6 +541,16 @@ export class OpenClawService {
             return s.listModel ?? '';
         }
         return this.getSessionModel(s.key);
+    }
+
+    /**
+     * 合并 sessions.list 中的 `agentId` 与本地 memento，供侧栏展示与新建会话默认值。
+     */
+    mergedSessionAgentForWebview(s: GatewaySessionSummary): string {
+        if ('listAgentId' in s) {
+            return s.listAgentId ?? '';
+        }
+        return this.getSessionAgent(s.key);
     }
 
     async removePersistedSessionLabel(sessionKey: string): Promise<void> {
@@ -1440,6 +1471,8 @@ export class OpenClawService {
                 }
                 this.mergeSessionModelsFromGatewayList(norm.sessions);
                 void this.persistSessionModels();
+                this.mergeSessionAgentsFromGatewayList(norm.sessions);
+                void this.persistSessionAgents();
                 return norm;
             } catch (e) {
                 lastErr = e instanceof Error ? e : new Error(String(e));
@@ -1459,6 +1492,18 @@ export class OpenClawService {
                 this.sessionModels.set(s.key, m);
             } else {
                 this.sessionModels.delete(s.key);
+            }
+        }
+    }
+
+    private mergeSessionAgentsFromGatewayList(sessions: ReadonlyArray<GatewaySessionSummary>): void {
+        for (const s of sessions) {
+            if (!('listAgentId' in s)) continue;
+            const a = s.listAgentId ?? '';
+            if (a) {
+                this.sessionAgents.set(s.key, a);
+            } else {
+                this.sessionAgents.delete(s.key);
             }
         }
     }
@@ -1495,6 +1540,27 @@ export class OpenClawService {
         }
         await this.persistSessionModels();
         void this.tryGatewayPatchSessionModel(k, m ? m : null);
+    }
+
+    getSessionAgent(sessionKey: string): string {
+        const k = typeof sessionKey === 'string' ? sessionKey.trim() : '';
+        if (!k) return '';
+        return this.sessionAgents.get(k)?.trim() ?? '';
+    }
+
+    /**
+     * 记录侧栏为某会话选择的 Agent（用于新建会话及展示；官方 `sessions.patch` 无 `agentId`，已存在会话无法在协议层改绑）。
+     */
+    async setSessionAgent(sessionKey: string, agentId: string): Promise<void> {
+        const k = typeof sessionKey === 'string' ? sessionKey.trim() : '';
+        if (!k) return;
+        const a = typeof agentId === 'string' ? agentId.trim() : '';
+        if (a) {
+            this.sessionAgents.set(k, a);
+        } else {
+            this.sessionAgents.delete(k);
+        }
+        await this.persistSessionAgents();
     }
 
     /** Gateway `sessions.patch` 的 `model`（与官方 `SessionsPatchParamsSchema` 一致）；`null` 清空会话模型。 */
@@ -1534,6 +1600,19 @@ export class OpenClawService {
             obj[key] = val;
         }
         await this.configManager.setGlobalState(SESSION_MODELS_STATE, obj);
+    }
+
+    private async persistSessionAgents(): Promise<void> {
+        while (this.sessionAgents.size > SESSION_AGENTS_MAX_KEYS) {
+            const first = this.sessionAgents.keys().next().value as string | undefined;
+            if (!first) break;
+            this.sessionAgents.delete(first);
+        }
+        const obj: Record<string, string> = {};
+        for (const [key, val] of this.sessionAgents) {
+            obj[key] = val;
+        }
+        await this.configManager.setGlobalState(SESSION_AGENTS_STATE, obj);
     }
 
     /**
@@ -1646,10 +1725,16 @@ export class OpenClawService {
     /**
      * 侧栏「新建会话」：与连接后首次 `ensurePluginSessionKey` **同一条实现**（`allocatePluginSessionKey`）。
      * 先 `resetPluginChatSession` 再分配，避免沿用旧缓存。
+     * @param agentId 传入时由 `sessions.create` 绑定多 Agent 部署中的目标 Agent（见 OpenClaw `SessionsCreateParamsSchema`）。
      */
-    async createSessionOnGateway(label = 'OpenClaw VS Code'): Promise<string> {
+    async createSessionOnGateway(label = 'OpenClaw VS Code', agentId?: string): Promise<string> {
         await this.resetPluginChatSession();
-        return this.allocatePluginSessionKey(label);
+        const key = await this.allocatePluginSessionKey(label, { agentId });
+        const a = typeof agentId === 'string' ? agentId.trim() : '';
+        if (a) {
+            await this.setSessionAgent(key, a);
+        }
+        return key;
     }
 
     /** `allocatePluginSessionKey` 在 Gateway 无 `sessions.create` 时生成的占位 key，服务端无对应条目。 */
@@ -1690,6 +1775,8 @@ export class OpenClawService {
             await clearPluginIfMatch();
             await this.forgetExtensionCreatedSession(sessionKey);
             await this.removePersistedSessionLabel(sessionKey);
+            this.sessionAgents.delete(String(sessionKey).trim());
+            void this.persistSessionAgents();
             await this.unregisterWorkspaceSessionKey(sessionKey);
             console.log('OpenClaw: 本地占位会话，跳过 Gateway sessions.delete:', sessionKey);
             return;
@@ -1703,6 +1790,8 @@ export class OpenClawService {
                 await clearPluginIfMatch();
                 await this.forgetExtensionCreatedSession(sessionKey);
                 await this.removePersistedSessionLabel(sessionKey);
+                this.sessionAgents.delete(String(sessionKey).trim());
+                void this.persistSessionAgents();
                 await this.unregisterWorkspaceSessionKey(sessionKey);
                 return;
             } catch (e) {
@@ -1712,6 +1801,8 @@ export class OpenClawService {
                     await clearPluginIfMatch();
                     await this.forgetExtensionCreatedSession(sessionKey);
                     await this.removePersistedSessionLabel(sessionKey);
+                    this.sessionAgents.delete(String(sessionKey).trim());
+                    void this.persistSessionAgents();
                     await this.unregisterWorkspaceSessionKey(sessionKey);
                     return;
                 }
@@ -1731,11 +1822,18 @@ export class OpenClawService {
      * 分配插件当前专用 sessionKey：`sessions.create`（及 displayName 回退）→ 本地 fallback。
      * 侧栏「新建」、以及 **`ensurePluginSessionKey` 在 Gateway 尚无可用会话（列表空或 list 失败）时** 使用；结果写入 `pluginSessionKey` 与 workspaceState。
      */
-    private async allocatePluginSessionKey(label: string): Promise<string> {
+    private async allocatePluginSessionKey(
+        label: string,
+        options?: { agentId?: string }
+    ): Promise<string> {
+        const agentId = options?.agentId?.trim();
+        const createParams = (extra: Record<string, unknown>): Record<string, unknown> => {
+            const o: Record<string, unknown> = { ...extra };
+            if (agentId) o.agentId = agentId;
+            return o;
+        };
         try {
-            const payload = await this.sendGatewayRpc('sessions.create', {
-                label
-            });
+            const payload = await this.sendGatewayRpc('sessions.create', createParams({ label }));
             let created = extractSessionCreateKey(payload);
             if (created) {
                 this.pluginSessionKey = created;
@@ -1747,9 +1845,7 @@ export class OpenClawService {
                 return created;
             }
             try {
-                const p2 = await this.sendGatewayRpc('sessions.create', {
-                    displayName: label
-                });
+                const p2 = await this.sendGatewayRpc('sessions.create', createParams({ displayName: label }));
                 created = extractSessionCreateKey(p2);
                 if (created) {
                     this.pluginSessionKey = created;
@@ -2124,6 +2220,64 @@ export class OpenClawService {
             const msg = e instanceof Error ? e.message : String(e);
             return { models: [], error: msg };
         }
+    }
+
+    /**
+     * Gateway `agents.list`（多 Agent；见官方 `AgentsListResultSchema`）。
+     * 失败时返回 `error` 与空列表。
+     */
+    async listGatewayAgents(): Promise<{
+        agents: GatewayAgentChoice[];
+        defaultId: string;
+        error?: string;
+    }> {
+        try {
+            if (!this.ws || !this.isConnected) {
+                return { agents: [], defaultId: '', error: 'WebSocket 未连接' };
+            }
+            const payload = await this.sendGatewayRpc('agents.list', {});
+            return this.normalizeAgentsListPayload(payload);
+        } catch (e) {
+            const msg = e instanceof Error ? e.message : String(e);
+            return { agents: [], defaultId: '', error: msg };
+        }
+    }
+
+    private normalizeAgentsListPayload(payload: unknown): {
+        agents: GatewayAgentChoice[];
+        defaultId: string;
+        error?: string;
+    } {
+        if (payload == null || typeof payload !== 'object') {
+            return { agents: [], defaultId: '' };
+        }
+        const p = payload as Record<string, unknown>;
+        const defaultRaw = p.defaultId;
+        const defaultId = typeof defaultRaw === 'string' ? defaultRaw.trim() : '';
+        const arr = p.agents;
+        if (!Array.isArray(arr)) {
+            return { agents: [], defaultId };
+        }
+        const out: GatewayAgentChoice[] = [];
+        for (const a of arr) {
+            if (!a || typeof a !== 'object') continue;
+            const o = a as Record<string, unknown>;
+            const id = typeof o.id === 'string' ? o.id.trim() : '';
+            if (!id) continue;
+            let name = typeof o.name === 'string' ? o.name.trim() : '';
+            const ident = o.identity;
+            if (!name && ident && typeof ident === 'object') {
+                const inm = (ident as Record<string, unknown>).name;
+                if (typeof inm === 'string' && inm.trim()) name = inm.trim();
+            }
+            const ws = typeof o.workspace === 'string' ? o.workspace.trim() : '';
+            out.push({
+                id,
+                name: name || id,
+                ...(ws ? { workspace: ws } : {})
+            });
+        }
+        return { agents: out, defaultId: defaultId || out[0]?.id || '' };
     }
 
     private normalizeModelsListPayload(payload: unknown): GatewayModelChoice[] {

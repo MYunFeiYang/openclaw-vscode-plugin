@@ -86,6 +86,9 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
                     case 'fetchGatewayModels':
                         await this.pushGatewayModelsToWebview();
                         break;
+                    case 'fetchGatewayAgents':
+                        await this.pushGatewayAgentsToWebview();
+                        break;
                     case 'setChatPlanMode':
                         await this.handleSetChatPlanMode(
                             (message as { value?: unknown }).value === true
@@ -100,11 +103,14 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
                     case 'setSessionModel':
                         await this.handleSetSessionModel(message as Record<string, unknown>);
                         break;
+                    case 'setSessionAgent':
+                        await this.handleSetSessionAgent(message as Record<string, unknown>);
+                        break;
                     case 'loadGatewayHistory':
                         await this.handleLoadGatewayHistory(message.gatewaySessionKey);
                         break;
                     case 'createGatewaySession':
-                        await this.handleCreateGatewaySession(message.label);
+                        await this.handleCreateGatewaySession(message as Record<string, unknown>);
                         break;
                     case 'deleteGatewaySession':
                         await this.handleDeleteGatewaySession(message.gatewaySessionKey);
@@ -633,7 +639,9 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
         const key = typeof m.gatewaySessionKey === 'string' ? m.gatewaySessionKey : '';
         await this.openClawService.rememberGatewaySessionSelection(key);
         if (key.trim()) {
-            this.postSessionModelForKey(key.trim());
+            const k = key.trim();
+            this.postSessionModelForKey(k);
+            this.postSessionAgentForKey(k);
         }
     }
 
@@ -645,11 +653,27 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
         this.postSessionModelForKey(key);
     }
 
+    private async handleSetSessionAgent(m: Record<string, unknown>): Promise<void> {
+        const key = typeof m.gatewaySessionKey === 'string' ? m.gatewaySessionKey.trim() : '';
+        const agentId = typeof m.agentId === 'string' ? m.agentId : '';
+        if (!key) return;
+        await this.openClawService.setSessionAgent(key, agentId);
+        this.postSessionAgentForKey(key);
+    }
+
     private postSessionModelForKey(gatewaySessionKey: string): void {
         this.post({
             type: 'sessionModel',
             gatewaySessionKey,
             chatModel: this.openClawService.getSessionModel(gatewaySessionKey)
+        });
+    }
+
+    private postSessionAgentForKey(gatewaySessionKey: string): void {
+        this.post({
+            type: 'sessionAgent',
+            gatewaySessionKey,
+            agentId: this.openClawService.getSessionAgent(gatewaySessionKey)
         });
     }
 
@@ -723,6 +747,8 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
         canDelete: boolean;
         /** 合并 Gateway list 与本地 memento 后的模型 id（空 = 默认） */
         model: string;
+        /** 合并后的 Agent id（空 = Gateway 默认） */
+        agent: string;
     }> {
         const oc = this.openClawService;
         const pref =
@@ -735,6 +761,7 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
                 title: s.title,
                 updatedAt: s.updatedAt,
                 model: oc.mergedSessionModelForWebview(s),
+                agent: oc.mergedSessionAgentForWebview(s),
                 ...(s.preview ? { preview: s.preview } : {}),
                 ...(persisted ? { persistedSummary: persisted } : {}),
                 canDelete: oc.canDeleteSessionFromSidebar(s.key)
@@ -747,6 +774,11 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
                     title: '新会话',
                     updatedAt: new Date().toISOString(),
                     model: oc.mergedSessionModelForWebview({
+                        key: pref,
+                        title: '新会话',
+                        updatedAt: new Date().toISOString()
+                    }),
+                    agent: oc.mergedSessionAgentForWebview({
                         key: pref,
                         title: '新会话',
                         updatedAt: new Date().toISOString()
@@ -863,7 +895,7 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
         }
     }
 
-    private async handleCreateGatewaySession(label?: string): Promise<void> {
+    private async handleCreateGatewaySession(m?: Record<string, unknown>): Promise<void> {
         try {
             if (!this.openClawService.getConnectionStatus()) {
                 this.post({
@@ -872,8 +904,12 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
                 });
                 return;
             }
+            const label =
+                m && typeof m.label === 'string' && m.label.length > 0 ? m.label : 'OpenClaw VS Code';
+            const agentRaw = m && typeof m.agentId === 'string' ? m.agentId.trim() : '';
             const key = await this.openClawService.createSessionOnGateway(
-                typeof label === 'string' && label.length > 0 ? label : 'OpenClaw VS Code'
+                label,
+                agentRaw || undefined
             );
             await this.pushGatewaySessionsAfterNewKey(key);
         } catch (e) {
@@ -930,12 +966,14 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
         void vscode.commands.executeCommand('setContext', 'openclaw.gatewayConnected', true);
         void this.handleSyncGatewaySessions();
         void this.pushGatewayModelsToWebview();
+        void this.pushGatewayAgentsToWebview();
     }
 
     notifyGatewayDisconnected(): void {
         void vscode.commands.executeCommand('setContext', 'openclaw.gatewayConnected', false);
         this.planInEditor.resetSilent();
         this.post({ type: 'gatewayModelsList', models: [] });
+        this.post({ type: 'gatewayAgentsList', agents: [], defaultAgentId: '' });
         this.post({ type: 'gatewayDisconnected' });
     }
 
@@ -946,6 +984,21 @@ export class OpenClawMainViewProvider implements vscode.WebviewViewProvider {
             type: 'gatewayModelsList',
             models: r.models.map((m) => ({ id: m.id, name: m.name, provider: m.provider })),
             ...(r.error ? { modelsListError: r.error } : {})
+        });
+    }
+
+    /** `agents.list` → Webview（聊天条 Agent 下拉）。 */
+    private async pushGatewayAgentsToWebview(): Promise<void> {
+        const r = await this.openClawService.listGatewayAgents();
+        this.post({
+            type: 'gatewayAgentsList',
+            agents: r.agents.map((a) => ({
+                id: a.id,
+                name: a.name,
+                ...(a.workspace ? { workspace: a.workspace } : {})
+            })),
+            defaultAgentId: r.defaultId,
+            ...(r.error ? { agentsListError: r.error } : {})
         });
     }
 

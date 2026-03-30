@@ -226,94 +226,159 @@
         </el-tag>
       </div>
       <div class="composer-surface">
-        <div class="composer-options-row">
-          <el-tooltip
-            placement="top"
-            :show-after="400"
-            content="Agent：直接对话执行任务。Plan：有待执行时可随时「执行计划」或先「查看计划」编辑；执行后会自动切回 Agent 并带「落实计划」指令。「放弃计划」= 不执行并结束待办。有待执行时发消息=自动修订同文件；执行或放弃后再发=新建计划文件。模式会记住。"
-          >
-            <div
-              class="composer-mode-switch"
-              role="tablist"
-              aria-label="Agent / Plan 模式"
-              @click.stop
-            >
-              <button
-                type="button"
-                role="tab"
-                :aria-selected="!planMode"
-                class="mode-pill"
-                :class="{ active: !planMode }"
-                :disabled="isLoading"
-                @click="chatStore.setPlanMode(false)"
-              >
-                Agent
-              </button>
-              <button
-                type="button"
-                role="tab"
-                :aria-selected="planMode"
-                class="mode-pill mode-pill--plan"
-                :class="{ active: planMode }"
-                :disabled="isLoading"
-                @click="chatStore.setPlanMode(true)"
-              >
-                Plan
-              </button>
-            </div>
-          </el-tooltip>
-          <div v-if="currentSession" class="composer-model-controls">
-            <span
-              class="composer-field-label"
-              title="本会话使用的模型；与 Gateway sessions.patch 同步"
-              >模型</span
-            >
-            <el-select
-              :model-value="sessionModelId"
-              class="chat-model-select"
-              size="small"
-              filterable
-              clearable
-              allow-create
-              default-first-option
-              placeholder="默认（由 Gateway 决定）"
-              :disabled="isLoading"
-              @update:model-value="onSessionModelChange"
-            >
-              <el-option
-                v-for="m in gatewayModels"
-                :key="m.id"
-                :label="modelOptionLabel(m)"
-                :value="m.id"
-              />
-            </el-select>
+        <div
+          class="composer-fields"
+          :class="{ 'composer-fields--session': !!currentSession }"
+          aria-label="模式与模型"
+        >
+          <div class="composer-fields__mode">
             <el-tooltip
               placement="top"
-              :show-after="300"
-              :content="
-                gatewayModelsLoading ? '正在拉取 models.list…' : '重新从 Gateway 拉取模型列表'
-              "
+              :show-after="400"
+              content="Agent：直接对话执行任务。Plan：有待执行时可随时「执行计划」或先「查看计划」编辑；执行后会自动切回 Agent 并带「落实计划」指令。「放弃计划」= 不执行并结束待办。有待执行时发消息=自动修订同文件；执行或放弃后再发=新建计划文件。模式会记住。"
             >
-              <el-button
-                class="composer-icon-btn"
-                size="small"
-                text
-                :loading="gatewayModelsLoading"
-                :disabled="gatewayModelsLoading"
-                @click="chatStore.refreshGatewayModels()"
+              <div
+                class="composer-mode-switch"
+                role="tablist"
+                aria-label="Agent / Plan 模式"
+                @click.stop
               >
-                <el-icon><Refresh /></el-icon>
-              </el-button>
-            </el-tooltip>
-            <el-tooltip
-              v-if="gatewayModelsListError"
-              placement="top"
-              :content="gatewayModelsListError"
-            >
-              <span class="chat-model-err-dot" aria-label="模型列表不可用">!</span>
+                <button
+                  type="button"
+                  role="tab"
+                  :aria-selected="!planMode"
+                  class="mode-pill"
+                  :class="{ active: !planMode }"
+                  :disabled="isLoading"
+                  @click="chatStore.setPlanMode(false)"
+                >
+                  Agent
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  :aria-selected="planMode"
+                  class="mode-pill mode-pill--plan"
+                  :class="{ active: planMode }"
+                  :disabled="isLoading"
+                  @click="chatStore.setPlanMode(true)"
+                >
+                  Plan
+                </button>
+              </div>
             </el-tooltip>
           </div>
+
+          <template v-if="currentSession">
+            <div class="composer-fields-inline" aria-label="智能体与模型">
+              <div class="composer-inline-group">
+                <span
+                  class="composer-field-label composer-field-label--inline"
+                  title="多 Agent 部署：新建会话时经 sessions.create 绑定；已存在会话由 Gateway 决定"
+                  >智能体</span
+                >
+                <div class="composer-field-input">
+                  <el-select
+                    :model-value="sessionAgentId"
+                    class="chat-agent-select"
+                    size="small"
+                    filterable
+                    clearable
+                    placeholder="默认"
+                    :disabled="isLoading"
+                    @update:model-value="onSessionAgentChange"
+                  >
+                    <el-option
+                      v-for="a in gatewayAgents"
+                      :key="a.id"
+                      :label="agentOptionLabel(a)"
+                      :value="a.id"
+                    />
+                  </el-select>
+                  <el-tooltip
+                    placement="top"
+                    :show-after="300"
+                    :content="
+                      gatewayAgentsLoading ? '正在拉取 agents.list…' : '重新从 Gateway 拉取 Agent 列表'
+                    "
+                  >
+                    <el-button
+                      class="composer-icon-btn"
+                      size="small"
+                      text
+                      :loading="gatewayAgentsLoading"
+                      :disabled="gatewayAgentsLoading"
+                      @click="chatStore.refreshGatewayAgents()"
+                    >
+                      <el-icon><Refresh /></el-icon>
+                    </el-button>
+                  </el-tooltip>
+                  <el-tooltip
+                    v-if="gatewayAgentsListError"
+                    placement="top"
+                    :content="gatewayAgentsListError"
+                  >
+                    <span class="chat-model-err-dot" aria-label="Agent 列表不可用">!</span>
+                  </el-tooltip>
+                </div>
+              </div>
+              <div class="composer-inline-group">
+                <span
+                  class="composer-field-label composer-field-label--inline"
+                  title="本会话使用的模型；与 Gateway sessions.patch 同步"
+                  >模型</span
+                >
+                <div class="composer-field-input">
+                  <el-select
+                    :model-value="sessionModelId"
+                    class="chat-model-select"
+                    size="small"
+                    filterable
+                    clearable
+                    allow-create
+                    default-first-option
+                    placeholder="默认"
+                    :disabled="isLoading"
+                    @update:model-value="onSessionModelChange"
+                  >
+                    <el-option
+                      v-for="m in gatewayModels"
+                      :key="m.id"
+                      :label="modelOptionLabel(m)"
+                      :value="m.id"
+                    />
+                  </el-select>
+                  <el-tooltip
+                    placement="top"
+                    :show-after="300"
+                    :content="
+                      gatewayModelsLoading ? '正在拉取 models.list…' : '重新从 Gateway 拉取模型列表'
+                    "
+                  >
+                    <el-button
+                      class="composer-icon-btn"
+                      size="small"
+                      text
+                      :loading="gatewayModelsLoading"
+                      :disabled="gatewayModelsLoading"
+                      @click="chatStore.refreshGatewayModels()"
+                    >
+                      <el-icon><Refresh /></el-icon>
+                    </el-button>
+                  </el-tooltip>
+                  <el-tooltip
+                    v-if="gatewayModelsListError"
+                    placement="top"
+                    :content="gatewayModelsListError"
+                  >
+                    <span class="chat-model-err-dot" aria-label="模型列表不可用">!</span>
+                  </el-tooltip>
+                </div>
+              </div>
+            </div>
+          </template>
         </div>
+
         <div class="chat-input-toolbar">
           <el-button
             size="small"
@@ -379,7 +444,10 @@ const {
   pendingInputRestore,
   gatewayModels,
   gatewayModelsLoading,
-  gatewayModelsListError
+  gatewayModelsListError,
+  gatewayAgents,
+  gatewayAgentsLoading,
+  gatewayAgentsListError
 } = storeToRefs(chatStore)
 
 watch(
@@ -391,14 +459,26 @@ watch(
 
 const sessionModelId = computed(() => currentSession.value?.preferredModel ?? '')
 
+const sessionAgentId = computed(() => currentSession.value?.preferredAgentId ?? '')
+
 function onSessionModelChange(v: string | number | boolean | undefined | null) {
   const s = typeof v === 'string' ? v : v != null ? String(v) : ''
   chatStore.setCurrentSessionModel(s)
 }
 
+function onSessionAgentChange(v: string | number | boolean | undefined | null) {
+  const s = typeof v === 'string' ? v : v != null ? String(v) : ''
+  chatStore.setCurrentSessionAgent(s)
+}
+
 function modelOptionLabel(m: { id: string; name: string; provider: string }) {
   const p = m.provider ? ` · ${m.provider}` : ''
   return `${m.name}${p}`
+}
+
+function agentOptionLabel(a: { id: string; name: string; workspace?: string }) {
+  const w = a.workspace ? ` · ${a.workspace}` : ''
+  return `${a.name} (${a.id})${w}`
 }
 const messagesContainer = ref<HTMLElement>()
 
@@ -594,6 +674,9 @@ function exportSession() {
   flex-direction: column;
   box-sizing: border-box;
   padding: 0 var(--oc-pad-x, 12px) 12px;
+  /** 输入区与设计令牌，便于与 VS Code 主题一致 */
+  --oc-composer-radius: 6px;
+  --oc-composer-sep: color-mix(in srgb, var(--vscode-widget-border, var(--vscode-panel-border)) 85%, transparent);
 }
 
 .chat-header {
@@ -630,14 +713,15 @@ function exportSession() {
   flex-shrink: 0;
 }
 
-/* 参考 Cursor Composer：Agent / Plan 分段切换 */
+/* Agent / Plan：分段控件，与输入框同系 */
 .composer-mode-switch {
   display: inline-flex;
   align-items: stretch;
   padding: 2px;
-  border-radius: 6px;
+  border-radius: var(--oc-composer-radius);
   background: var(--vscode-input-background);
   border: 1px solid var(--vscode-input-border, var(--vscode-panel-border));
+  box-shadow: 0 1px 0 color-mix(in srgb, var(--vscode-panel-border) 45%, transparent);
   gap: 2px;
 }
 
@@ -650,10 +734,18 @@ function exportSession() {
   font-weight: 600;
   font-family: inherit;
   line-height: 1.3;
-  border-radius: 4px;
+  border-radius: calc(var(--oc-composer-radius) - 2px);
   color: var(--vscode-descriptionForeground);
   cursor: pointer;
-  transition: color 0.12s ease, background 0.12s ease;
+  transition:
+    color 0.14s ease,
+    background 0.14s ease,
+    box-shadow 0.14s ease;
+}
+
+.mode-pill:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: 1px;
 }
 
 .mode-pill:hover:not(:disabled) {
@@ -666,8 +758,9 @@ function exportSession() {
 }
 
 .mode-pill.active {
-  background: var(--vscode-toolbar-hoverBackground);
+  background: color-mix(in srgb, var(--vscode-toolbar-hoverBackground) 92%, var(--vscode-input-background));
   color: var(--vscode-foreground);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--vscode-panel-border) 50%, transparent);
 }
 
 .mode-pill--plan.active {
@@ -1240,90 +1333,215 @@ details.stream-activity[open] > .stream-activity-summary .stream-activity-chevro
 }
 
 .composer-surface {
-  padding: 10px 12px 12px;
+  padding: 8px 10px 10px;
   background: var(--oc-chrome, var(--vscode-sideBar-background));
 }
 
-.composer-options-row {
+/**
+ * 模式 +（有会话时）智能体/模型：合并为一块，减少纵向留白。
+ * 无会话时仅显示模式行，不占卡片边框。
+ */
+.composer-fields {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-  margin-bottom: 8px;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 6px;
 }
 
-.composer-model-controls {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+.composer-fields--session {
+  padding: 8px 8px 9px;
+  border-radius: var(--oc-composer-radius);
+  border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
+  background: var(--vscode-editor-inactiveSelectionBackground, rgba(127, 127, 127, 0.09));
   gap: 8px;
-  flex: 1;
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--vscode-foreground) 5%, transparent);
+}
+
+.composer-fields__mode {
+  display: flex;
+  align-items: center;
+  min-height: 0;
+}
+
+.composer-fields--session .composer-fields__mode {
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--oc-composer-sep);
+}
+
+.composer-fields:not(.composer-fields--session) .composer-fields__mode {
+  margin-bottom: 2px;
+}
+
+/** 智能体 + 模型同一行，两列等分；中间竖线分隔（窄屏叠行时去掉） */
+.composer-fields-inline {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px 0;
+  align-items: stretch;
+  width: 100%;
+  min-width: 0;
+}
+
+.composer-inline-group + .composer-inline-group {
+  border-left: 1px solid var(--oc-composer-sep);
+  padding-left: 10px;
+  margin-left: 2px;
+}
+
+@media (max-width: 320px) {
+  .composer-fields-inline {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+
+  .composer-inline-group + .composer-inline-group {
+    border-left: none;
+    padding-left: 0;
+    margin-left: 0;
+    padding-top: 8px;
+    border-top: 1px solid var(--oc-composer-sep);
+  }
+}
+
+.composer-inline-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   min-width: 0;
 }
 
 .composer-field-label {
   flex-shrink: 0;
-  width: 2.25em;
   font-size: 11px;
   font-weight: 600;
-  color: var(--vscode-descriptionForeground);
+  color: color-mix(in srgb, var(--vscode-descriptionForeground) 95%, var(--vscode-foreground));
   user-select: none;
+  text-align: right;
+  line-height: 1.2;
+  white-space: nowrap;
+  letter-spacing: 0.01em;
 }
 
-.chat-model-select {
+/** 与「模型」并排：中文约一字一宽，勿用过小 em 宽度以免「智能体」折行 */
+.composer-field-label--inline {
+  width: auto;
+  min-width: 3.25em;
+}
+
+.composer-field-input {
+  flex: 1;
   min-width: 0;
-  flex: 1 1 140px;
-  max-width: min(100%, 320px);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.chat-model-select,
+.chat-agent-select {
+  flex: 1;
+  min-width: 0;
+}
+
+.chat-agent-select :deep(.el-input__wrapper) {
+  background-color: var(--vscode-input-background) !important;
+  box-shadow: 0 0 0 1px var(--vscode-input-border, var(--vscode-panel-border)) inset !important;
+  border-radius: calc(var(--oc-composer-radius) - 2px) !important;
+  transition:
+    box-shadow 0.15s ease,
+    background-color 0.15s ease;
+}
+
+.chat-agent-select :deep(.el-input__wrapper:hover) {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--vscode-focusBorder, var(--vscode-input-border)) 65%, var(--vscode-input-border)) inset !important;
+}
+
+.chat-agent-select :deep(.el-input__inner) {
+  color: var(--vscode-input-foreground);
 }
 
 .chat-model-select :deep(.el-input__wrapper) {
   background-color: var(--vscode-input-background) !important;
   box-shadow: 0 0 0 1px var(--vscode-input-border, var(--vscode-panel-border)) inset !important;
+  border-radius: calc(var(--oc-composer-radius) - 2px) !important;
+  transition:
+    box-shadow 0.15s ease,
+    background-color 0.15s ease;
 }
 
 .chat-model-select :deep(.el-input__wrapper:hover) {
-  box-shadow: 0 0 0 1px var(--vscode-focusBorder, var(--vscode-input-border)) inset !important;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--vscode-focusBorder, var(--vscode-input-border)) 65%, var(--vscode-input-border)) inset !important;
 }
 
 .chat-model-select :deep(.el-input__inner) {
   color: var(--vscode-input-foreground);
 }
 
+.chat-agent-select :deep(.el-input__wrapper),
+.chat-model-select :deep(.el-input__wrapper) {
+  min-height: 26px;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
+.chat-agent-select :deep(.el-input__inner),
+.chat-model-select :deep(.el-input__inner) {
+  height: 24px;
+  line-height: 24px;
+  font-size: 12px;
+}
+
 .composer-icon-btn {
   flex-shrink: 0;
-  padding: 4px !important;
-  min-height: 28px;
+  padding: 2px !important;
+  min-height: 24px;
+  min-width: 24px;
+  color: var(--vscode-icon-foreground, var(--vscode-foreground)) !important;
+  border-radius: 4px;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.composer-icon-btn:hover:not(:disabled) {
+  background: var(--vscode-toolbar-hoverBackground, rgba(127, 127, 127, 0.2)) !important;
 }
 
 .chat-model-err-dot {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
   flex-shrink: 0;
   border-radius: 50%;
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 700;
   line-height: 1;
   cursor: default;
-  color: #fff;
-  background: var(--vscode-errorForeground, #f14c4c);
+  color: var(--vscode-editor-background, #fff);
+  background: color-mix(in srgb, var(--vscode-errorForeground, #f14c4c) 92%, transparent);
 }
 
 .chat-input-toolbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
   margin-bottom: 6px;
-  padding-bottom: 2px;
-  border-bottom: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
+  padding: 4px 2px 6px;
+  border-bottom: 1px solid var(--oc-composer-sep);
 }
 
 .toolbar-link-btn {
-  padding: 2px 8px !important;
+  padding: 3px 10px !important;
   font-size: 12px;
+  border-radius: 4px;
+  color: var(--vscode-foreground) !important;
+  opacity: 0.92;
+  transition: background-color 0.12s ease, opacity 0.12s ease;
+}
+
+.toolbar-link-btn:hover:not(:disabled) {
+  opacity: 1;
+  background: var(--vscode-toolbar-hoverBackground, rgba(127, 127, 127, 0.15)) !important;
 }
 
 .toolbar-link-icon {
@@ -1335,9 +1553,10 @@ details.stream-activity[open] > .stream-activity-summary .stream-activity-chevro
 .chat-input-container {
   flex-shrink: 0;
   margin-top: var(--oc-gap, 8px);
-  border: var(--oc-border, 1px solid var(--vscode-panel-border));
+  border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
   border-radius: var(--oc-radius, 8px);
   background: var(--oc-chrome, var(--vscode-sideBar-background));
   overflow: hidden;
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--vscode-foreground) 4%, transparent);
 }
 </style>

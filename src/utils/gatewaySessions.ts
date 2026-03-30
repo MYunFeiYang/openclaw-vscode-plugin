@@ -15,6 +15,11 @@ export type GatewaySessionSummary = {
      * 未返回该字段时不要设置，以便客户端保留本地/合并逻辑。
      */
     listModel?: string;
+    /**
+     * 仅当 sessions.list 行上**包含** `agentId` 时存在（多 Agent 部署）。
+     * 未返回该字段时不要设置。
+     */
+    listAgentId?: string;
 };
 
 export type GatewayHistoryMessage = {
@@ -201,6 +206,10 @@ export function normalizeSessionsListPayload(payload: unknown): NormalizedSessio
         if (Object.prototype.hasOwnProperty.call(o, 'model')) {
             const mv = o.model;
             row.listModel = mv == null ? '' : String(mv).trim();
+        }
+        if (Object.prototype.hasOwnProperty.call(o, 'agentId')) {
+            const av = o.agentId;
+            row.listAgentId = av == null ? '' : String(av).trim();
         }
         out.push(row);
     }
