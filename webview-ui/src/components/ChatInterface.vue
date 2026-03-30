@@ -806,6 +806,8 @@ function exportSession() {
   display: flex;
   flex-direction: column;
   max-width: 100%;
+  /* 窄侧栏 + flex：避免子项 min-width:auto 撑出整页横向滚动/裁切异常 */
+  min-width: 0;
 }
 
 .message.user {
@@ -850,6 +852,10 @@ function exportSession() {
   border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
   border-radius: 8px;
   padding: 10px 12px;
+  min-width: 0;
+  /* 长行（含中文、无空格 URL 等）限制在气泡内，必要时横向滚动，避免绘到气泡外 */
+  overflow-x: auto;
+  overflow-y: visible;
 }
 
 .message.assistant .message-content {
@@ -994,11 +1000,17 @@ details.stream-activity[open] > .stream-activity-summary .stream-activity-chevro
   border: 1px solid var(--vscode-panel-border);
   font-size: 10px;
   line-height: 1.4;
+  max-width: 100%;
+  box-sizing: border-box;
+  /* 长行在块内横向滚动，不把整条消息撑出侧栏 */
 }
 
 .stream-activity-pre code {
   font-family: var(--vscode-editor-font-family);
   white-space: pre;
+  /* 勿继承 .text-content 的 break-word，避免代码中间被硬断行 */
+  word-break: normal;
+  overflow-wrap: normal;
 }
 
 .stream-cursor {
@@ -1038,8 +1050,24 @@ details.stream-activity[open] > .stream-activity-summary .stream-activity-chevro
 .text-content {
   line-height: 1.55;
   white-space: pre-wrap;
-  word-break: break-word;
+  word-break: normal;
+  overflow-wrap: anywhere;
+  line-break: auto;
   font-size: 13px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+/* 行内 code：避免整段撑出气泡；围栏内 pre code 保持不换行，由 .stream-activity-pre 横向滚动 */
+.text-content :deep(code) {
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
+.text-content :deep(pre code) {
+  word-break: normal;
+  overflow-wrap: normal;
 }
 
 /* 超长已完成回复：默认折叠，侧栏先看到标题与后续消息 */
