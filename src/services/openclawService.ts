@@ -654,6 +654,13 @@ export class OpenClawService {
         );
     }
 
+    /** 用户中止 / Gateway 取消本轮：应走 reject → 侧栏 chatStreamStopped（回滚 UI），不可 resolve 成 chatStreamDone */
+    private isUserCancelledChatTerminal(stateOrStatus: unknown): boolean {
+        if (typeof stateOrStatus !== 'string') return false;
+        const s = stateOrStatus.toLowerCase();
+        return s === 'aborted' || s === 'cancelled' || s === 'canceled' || s === 'stopped';
+    }
+
     private clampActivityString(s: string, max: number): string {
         const t = s.replace(/\r\n/g, '\n').trim();
         if (t.length <= max) return t;
@@ -1007,6 +1014,13 @@ export class OpenClawService {
                                     }
                                     return;
                                 }
+                                if (this.isUserCancelledChatTerminal(st)) {
+                                    this.rejectPendingChatEntry(
+                                        pending,
+                                        new Error(OPENCLAW_USER_ABORT_MESSAGE)
+                                    );
+                                    return;
+                                }
                                 const nested = pl.message ?? pl.text ?? pl.content ?? pl.response ?? null;
                                 const direct = this.extractChatMessageText(nested ?? pl);
                                 if (direct.length > 0) {
@@ -1130,6 +1144,14 @@ export class OpenClawService {
                             pending = only?.[1];
                         }
                         if (pending) {
+                            const st = chatPayload.state;
+                            if (this.isUserCancelledChatTerminal(st)) {
+                                this.rejectPendingChatEntry(
+                                    pending,
+                                    new Error(OPENCLAW_USER_ABORT_MESSAGE)
+                                );
+                                return;
+                            }
                             const m = chatPayload.message ?? chatPayload;
                             const text = this.extractChatMessageText(m);
                             this.resolvePendingChatEntry(pending, text);
@@ -1352,7 +1374,10 @@ export class OpenClawService {
             const codeBlocks = this.parseCodeBlocksFromContent(content);
             return { text: content, codeBlocks };
         } catch (error) {
-            console.error('Chat request failed:', error);
+            const em = error instanceof Error ? error.message : String(error);
+            if (em !== OPENCLAW_USER_ABORT_MESSAGE) {
+                console.error('Chat request failed:', error);
+            }
             throw error;
         }
     }
@@ -2091,22 +2116,22 @@ export class OpenClawService {
         return out;
     }
 
+    /**
+     * 主 `ws.on('message')` 已处理 chat / pendingRpc 等；落入此函数的帧多为
+     * 已消费过的 `res`（如 unsubscribe）、或其它端广播，勿再当 error 刷屏。
+     */
     private handleWebSocketMessage(data: string): void {
         try {
-            const message = JSON.parse(data);
-            console.log('Received WebSocket message:', message);
-            
-            // Handle different message types
-            switch (message.type) {
-                case 'pong':
-                    // Handle heartbeat response
-                    break;
-                case 'error':
-                    console.error('OpenClaw error:', message.error);
-                    break;
-                default:
-                    console.log('Unknown message type:', message.type);
+            const message = JSON.parse(data) as { type?: string; id?: unknown };
+            const t = message.type;
+            if (t === 'pong' || t === 'res' || t === 'rep' || t === 'event') {
+                return;
             }
+            if (t === 'error') {
+                console.error('OpenClaw error:', (message as { error?: unknown }).error);
+                return;
+            }
+            console.debug('OpenClaw: unhandled WS frame type:', t);
         } catch (error) {
             console.error('Failed to parse WebSocket message:', error);
         }

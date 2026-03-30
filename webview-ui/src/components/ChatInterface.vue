@@ -340,8 +340,10 @@
           :composer-mode="planMode ? 'plan' : 'agent'"
           :plan-revise="planMode && planInEditorPending"
           :streaming="isLoading"
+          :pending-restore-text="pendingInputRestore"
           @send="handleSendMessage"
           @stop="chatStore.requestStopGeneration()"
+          @restore-consumed="chatStore.clearPendingInputRestore()"
           :disabled="isLoading"
         />
       </div>
@@ -368,6 +370,7 @@ const {
   planInEditorPending,
   pendingAttachedFiles,
   pendingSearchContextBlob,
+  pendingInputRestore,
   gatewayModels,
   gatewayModelsLoading,
   gatewayModelsListError

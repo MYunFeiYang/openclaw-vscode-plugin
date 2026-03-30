@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { ref, nextTick } from 'vue'
 import { Message, Session, ChatResponse, CodeBlock, type VSCodeMessage } from '../types'
 import { sendMessage, onMessage } from '../utils/vscode'
 import { ElMessage } from '../utils/el-message-dismiss'
@@ -13,6 +13,21 @@ import {
 import { buildConversationSummaryLabel } from '../utils/sessionSummaryLabel'
 
 export type MainTab = 'sessions' | 'chat' | 'settings'
+
+/** 自底向上查找当前处于流式中的助手消息下标 */
+function indexOfStreamingAssistant(messages: Message[]): number {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role === 'assistant' && messages[i].streaming) return i
+  }
+  return -1
+}
+
+function indexOfLastUserBefore(messages: Message[], beforeIndex: number): number {
+  for (let i = beforeIndex - 1; i >= 0; i--) {
+    if (messages[i].role === 'user') return i
+  }
+  return -1
+}
 
 export const useChatStore = defineStore('chat', () => {
   const sessions = ref<Session[]>([])
@@ -34,6 +49,8 @@ export const useChatStore = defineStore('chat', () => {
   const gatewayModels = ref<Array<{ id: string; name: string; provider: string }>>([])
   const gatewayModelsListError = ref<string | null>(null)
   const gatewayModelsLoading = ref(false)
+  /** 停止生成后回填输入框；由 ChatInput 消费后清空 */
+  const pendingInputRestore = ref<string | null>(null)
   /** 本条发送是否会在流式结束后弹出计划预览 */
   let awaitingPlanReviewAfterReply = false
   /** 流式结束后写计划时是否覆盖当前待执行文件（尚未执行 = 修订同文件） */
@@ -462,13 +479,7 @@ export const useChatStore = defineStore('chat', () => {
   function patchStreamingAssistant(patch: Partial<Message>) {
     const s = currentSession.value
     if (!s?.messages?.length) return
-    let idx = -1
-    for (let i = s.messages.length - 1; i >= 0; i--) {
-      if (s.messages[i].role === 'assistant' && s.messages[i].streaming) {
-        idx = i
-        break
-      }
-    }
+    const idx = indexOfStreamingAssistant(s.messages)
     if (idx < 0) return
     const cur = s.messages[idx]
     s.messages[idx] = { ...cur, ...patch }
@@ -482,13 +493,7 @@ export const useChatStore = defineStore('chat', () => {
   function appendChatStreamActivity(kind: string, line: string, body?: string) {
     const s = currentSession.value
     if (!s?.messages?.length) return
-    let idx = -1
-    for (let i = s.messages.length - 1; i >= 0; i--) {
-      if (s.messages[i].role === 'assistant' && s.messages[i].streaming) {
-        idx = i
-        break
-      }
-    }
+    const idx = indexOfStreamingAssistant(s.messages)
     if (idx < 0) return
     const cur = s.messages[idx]
     const next = [
@@ -506,13 +511,7 @@ export const useChatStore = defineStore('chat', () => {
     if (!currentSession.value) return
 
     const s = currentSession.value
-    let idx = -1
-    for (let i = s.messages.length - 1; i >= 0; i--) {
-      if (s.messages[i].role === 'assistant' && s.messages[i].streaming) {
-        idx = i
-        break
-      }
-    }
+    const idx = indexOfStreamingAssistant(s.messages)
     if (idx >= 0) {
       const cur = s.messages[idx]
       s.messages[idx] = {
@@ -551,7 +550,11 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
-  /** 用户点击「停止」：保留已流式内容，结束占位，不打开计划编辑器 */
+  /**
+   * 用户点击「停止」或 Gateway 以 aborted 终态结束：从侧栏会话中移除本轮（最后一条 user + 其后的 streaming assistant），
+   * 将用户原文回填输入框以便修改后重发；更早消息不受影响。不打开计划编辑器。
+   * 若无 stream 中助手（例如已先收到 chatStreamDone），则静默忽略，避免重复 toast。
+   */
   function finalizeChatStreamStopped() {
     isLoading.value = false
     awaitingPlanReviewAfterReply = false
@@ -560,28 +563,33 @@ export const useChatStore = defineStore('chat', () => {
     if (!currentSession.value) return
 
     const s = currentSession.value
-    let idx = -1
-    for (let i = s.messages.length - 1; i >= 0; i--) {
-      if (s.messages[i].role === 'assistant' && s.messages[i].streaming) {
-        idx = i
-        break
-      }
+    const idx = indexOfStreamingAssistant(s.messages)
+    if (idx < 0) return
+
+    const userIdx = indexOfLastUserBefore(s.messages, idx)
+    const userText =
+      userIdx >= 0 && typeof s.messages[userIdx].content === 'string'
+        ? s.messages[userIdx].content
+        : ''
+    if (userIdx >= 0) {
+      s.messages.splice(userIdx, idx - userIdx + 1)
+    } else {
+      s.messages.splice(idx, 1)
     }
-    if (idx >= 0) {
-      const cur = s.messages[idx]
-      const base = cur.content.trim()
-      const suffix = '\n\n---\n\n*（已停止生成）*'
-      s.messages[idx] = {
-        ...cur,
-        content: base.length > 0 ? base + suffix : '*（已停止生成）*',
-        streaming: false,
-        codeBlocks: undefined
-      }
+    /** 等 isLoading→false 先渲染完，再填回显，避免 el-input 在 disabled 时丢弃 v-model 更新 */
+    if (userText.trim()) {
+      void nextTick(() => {
+        pendingInputRestore.value = userText
+      })
     }
     s.updatedAt = new Date()
     refreshSessionDisplayTitle(s)
     maybePersistSessionSummary(s)
     ElMessage.info('已停止生成')
+  }
+
+  function clearPendingInputRestore() {
+    pendingInputRestore.value = null
   }
 
   function requestStopGeneration() {
@@ -750,13 +758,7 @@ export const useChatStore = defineStore('chat', () => {
     if (!currentSession.value) return
 
     const s = currentSession.value
-    let idx = -1
-    for (let i = s.messages.length - 1; i >= 0; i--) {
-      if (s.messages[i].role === 'assistant' && s.messages[i].streaming) {
-        idx = i
-        break
-      }
-    }
+    const idx = indexOfStreamingAssistant(s.messages)
     if (idx >= 0) {
       const cur = s.messages[idx]
       const content =
@@ -854,6 +856,8 @@ export const useChatStore = defineStore('chat', () => {
     gatewayModels,
     gatewayModelsListError,
     gatewayModelsLoading,
+    pendingInputRestore,
+    clearPendingInputRestore,
     refreshGatewayModels,
     setCurrentSessionModel,
     setActiveMainTab,

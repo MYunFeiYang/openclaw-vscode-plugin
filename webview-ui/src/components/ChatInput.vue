@@ -44,7 +44,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, watch, nextTick } from 'vue'
 
 const props = defineProps<{
   disabled?: boolean
@@ -54,6 +54,8 @@ const props = defineProps<{
   planRevise?: boolean
   /** 正在等待助手回复：显示「停止」 */
   streaming?: boolean
+  /** 停止生成后由 store 填入，回填后请配合 @restore-consumed 清空 */
+  pendingRestoreText?: string | null
 }>()
 
 const inputPlaceholder = computed(() => {
@@ -68,9 +70,23 @@ const inputPlaceholder = computed(() => {
 const emit = defineEmits<{
   send: [text: string]
   stop: []
+  /** 已将 pendingRestoreText 写入输入框，父级应清空 store 中的待恢复文案 */
+  restoreConsumed: []
 }>()
 
 const inputText = ref('')
+
+watch(
+  () => props.pendingRestoreText,
+  (v) => {
+    if (typeof v !== 'string' || v.length === 0) return
+    void nextTick(() => {
+      inputText.value = v
+      emit('restoreConsumed')
+    })
+  },
+  { flush: 'post' }
+)
 
 function handleKeydown(event: KeyboardEvent) {
   if (event.key === 'Enter' && !event.shiftKey) {
