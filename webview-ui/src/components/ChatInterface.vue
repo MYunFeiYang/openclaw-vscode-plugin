@@ -117,25 +117,7 @@
               </ol>
             </details>
 
-            <details
-              v-if="foldAssistantReply(message)"
-              class="assistant-reply-fold"
-            >
-              <summary class="assistant-reply-fold__summary">
-                <span class="assistant-reply-fold__chevron" aria-hidden="true" />
-                <span class="assistant-reply-fold__title">长回复</span>
-                <span class="assistant-reply-fold__meta">约 {{ message.content.length }} 字 · 展开全文</span>
-              </summary>
-              <div class="assistant-reply-fold__body">
-                <div
-                  class="text-content"
-                  v-html="renderMessageHtml(message)"
-                  @click="onFenceActionClick($event, message)"
-                />
-              </div>
-            </details>
             <div
-              v-else
               class="text-content"
               v-html="renderMessageHtml(message)"
               @click="onFenceActionClick($event, message)"
@@ -429,16 +411,6 @@ const globalLoadingLabel = computed(() => {
 /** 流式进行时自动展开「过程」；结束后默认收起，避免长报告占满首屏 */
 function shouldExpandProcess(message: Message): boolean {
   return message.role === 'assistant' && Boolean(message.streaming)
-}
-
-/** 已完成且超长助手回复折叠，减轻侧栏压迫感 */
-const ASSISTANT_REPLY_FOLD_CHARS = 2200
-function foldAssistantReply(message: Message): boolean {
-  return (
-    message.role === 'assistant' &&
-    !message.streaming &&
-    (message.content?.length ?? 0) >= ASSISTANT_REPLY_FOLD_CHARS
-  )
 }
 
 function handleHeaderCommand(cmd: string) {
@@ -1117,69 +1089,6 @@ details.stream-activity[open] > .stream-activity-summary .stream-activity-chevro
 .text-content :deep(pre code) {
   word-break: normal;
   overflow-wrap: normal;
-}
-
-/* 超长已完成回复：默认折叠，侧栏先看到标题与后续消息 */
-.assistant-reply-fold {
-  margin: 0 0 4px;
-  border-radius: 6px;
-  border: 1px dashed var(--vscode-panel-border);
-  background: var(--vscode-editor-background);
-  overflow: hidden;
-}
-
-.assistant-reply-fold__summary {
-  cursor: pointer;
-  list-style: none;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 10px;
-  padding: 8px 10px;
-  font-size: 12px;
-  user-select: none;
-  color: var(--vscode-descriptionForeground);
-}
-
-.assistant-reply-fold__summary::-webkit-details-marker {
-  display: none;
-}
-
-.assistant-reply-fold__chevron {
-  display: inline-block;
-  width: 0;
-  height: 0;
-  border-top: 5px solid transparent;
-  border-bottom: 5px solid transparent;
-  border-left: 6px solid var(--vscode-textLink-foreground);
-  flex-shrink: 0;
-  transition: transform 0.15s ease;
-}
-
-details.assistant-reply-fold[open] > .assistant-reply-fold__summary .assistant-reply-fold__chevron {
-  transform: rotate(90deg);
-}
-
-.assistant-reply-fold__title {
-  font-weight: 600;
-  color: var(--vscode-foreground);
-}
-
-.assistant-reply-fold__meta {
-  font-size: 11px;
-  opacity: 0.9;
-}
-
-.assistant-reply-fold__body {
-  padding: 0 10px 12px;
-  max-height: min(65vh, 520px);
-  overflow: auto;
-  border-top: 1px solid var(--vscode-panel-border);
-  background: var(--vscode-editor-background);
-}
-
-.assistant-reply-fold__body .text-content {
-  padding-top: 10px;
 }
 
 /* v-html 注入的助手围栏操作条（复制），需 :deep */
