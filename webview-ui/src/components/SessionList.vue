@@ -68,12 +68,15 @@
       </div>
     </div>
     <el-scrollbar class="session-items">
-      <p v-if="chatStore.sessions.length === 0" class="session-empty-hint">
+      <p v-if="sessions.length === 0" class="session-empty-hint">
         仅显示<strong>当前工作区</strong>在插件里用过或新建的会话（与 Gateway 列表求交）。请先
         <strong>Connect</strong>，再点「新建」或等待同步；其它项目/其它端的会话不会出现在此列表。
       </p>
+      <p v-else-if="filteredSessions.length === 0" class="session-empty-hint">
+        当前智能体筛选下没有会话。可清空筛选查看全部，或直接点「新建」创建该智能体会话。
+      </p>
       <div
-        v-for="s in chatStore.sessions"
+        v-for="s in filteredSessions"
         :key="s.id"
         :class="['session-item', { active: currentSession?.id === s.id }]"
         @click="
@@ -97,6 +100,7 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
 import { Delete, Plus, Refresh } from '@element-plus/icons-vue'
 import { storeToRefs } from 'pinia'
 import { useChatStore } from '../stores/chat'
@@ -104,12 +108,19 @@ import { coerceElSelectString, formatGatewayAgentOptionLabel } from '../utils/se
 
 const chatStore = useChatStore()
 const {
+  sessions,
   currentSession,
   gatewayAgents,
   gatewayAgentsLoading,
   gatewayAgentsListError,
   nextNewSessionAgentId
 } = storeToRefs(chatStore)
+
+const filteredSessions = computed(() => {
+  const selected = nextNewSessionAgentId.value.trim()
+  if (!selected) return sessions.value
+  return sessions.value.filter((s) => (s.preferredAgentId || '').trim() === selected)
+})
 
 function onNextAgentChange(v: string | number | boolean | undefined | null) {
   chatStore.setNextNewSessionAgent(coerceElSelectString(v))
